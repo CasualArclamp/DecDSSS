@@ -208,7 +208,12 @@ mod tests {
         )
         .unwrap();
         let p = plan_text(&spec(), &msg).unwrap();
-        assert!(p.data_frames < plain.data_frames, "{} vs {}", p.data_frames, plain.data_frames);
+        assert!(
+            p.data_frames < plain.data_frames,
+            "{} vs {}",
+            p.data_frames,
+            plain.data_frames
+        );
         let header = &p.segments[0].header;
         let mut asm = Assembler::new();
         let got = p

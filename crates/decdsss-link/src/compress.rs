@@ -54,7 +54,10 @@ impl Method {
                     .contains(&u32::from(o))
                     && (12..=MAX_LOG2).contains(&m) =>
             {
-                Some(Method::Ppmd8 { order: o, mem_log2: m })
+                Some(Method::Ppmd8 {
+                    order: o,
+                    mem_log2: m,
+                })
             }
             _ => None,
         }
@@ -136,7 +139,9 @@ pub fn expand(method: Method, packed: &[u8], len: usize) -> Option<Vec<u8>> {
 /// times, orders 6 and 8 beat order 4 by 2 to 7 % on files of 80 to 150 kB.
 pub fn candidates(n: usize) -> Vec<Method> {
     let mem_log2 = log2_for(n, 6);
-    let mut v = vec![Method::Lzma2 { dict_log2: log2_for(n, 0) }];
+    let mut v = vec![Method::Lzma2 {
+        dict_log2: log2_for(n, 0),
+    }];
     v.extend([3, 4, 6, 8, 16].map(|order| Method::Ppmd8 { order, mem_log2 }));
     v
 }
@@ -199,7 +204,12 @@ mod tests {
     fn text_gets_much_smaller() {
         let data = html();
         let (m, c) = best(&data).unwrap();
-        assert!(c.len() * 5 < data.len(), "{m:?}: {} of {}", c.len(), data.len());
+        assert!(
+            c.len() * 5 < data.len(),
+            "{m:?}: {} of {}",
+            c.len(),
+            data.len()
+        );
     }
 
     #[test]
@@ -230,7 +240,12 @@ mod tests {
     #[ignore]
     fn measure_sizes() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
-        for f in ["docs/DESIGN.md", "Cargo.lock", "apps/decdsss-gui/src/tx.rs", "docs/gui-demo.png"] {
+        for f in [
+            "docs/DESIGN.md",
+            "Cargo.lock",
+            "apps/decdsss-gui/src/tx.rs",
+            "docs/gui-demo.png",
+        ] {
             let data = std::fs::read(format!("{root}{f}")).unwrap();
             let data = &data[..data.len().min(MAX_TRY)];
             for n in [600, 6000, data.len()] {
