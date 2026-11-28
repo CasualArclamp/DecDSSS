@@ -24,9 +24,9 @@ use decdsss_phy::codes::normalise_call;
 use decdsss_phy::framing::{DEPTHS, Layout, PayloadType};
 use decdsss_phy::tx::{chips_to_audio_at, transmission_chips, vox_lead};
 use eframe::egui::{self, Color32, ColorImage, Context, RichText, TextureHandle, TextureOptions};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
-use std::cell::RefCell;
 use std::time::{Duration, SystemTime};
 
 /// File extensions the picture mode is switched on for.
