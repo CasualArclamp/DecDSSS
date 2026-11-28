@@ -26,7 +26,8 @@ use decdsss_phy::tx::{chips_to_audio_at, transmission_chips, vox_lead};
 use eframe::egui::{self, Color32, ColorImage, Context, RichText, TextureHandle, TextureOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::cell::RefCell;
+use std::time::{Duration, SystemTime};
 
 /// File extensions the picture mode is switched on for.
 const PICTURE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"];
@@ -157,6 +158,15 @@ fn prepare(key: &PicKey, cached: Option<Arc<Source>>) -> (Option<Arc<Source>>, P
     (Some(src), result)
 }
 
+/// What a packed stream was made from: a file (path, length and time of last
+/// change, so an edited file is packed again) or a tidied message with the
+/// send settings (as their `Debug` text).
+#[derive(Clone, PartialEq)]
+enum PackKey {
+    File(PathBuf, u64, Option<SystemTime>),
+    Text(String, String),
+}
+
 pub struct TxPanel {
     file: Option<PathBuf>,
     call: String,
@@ -181,6 +191,10 @@ pub struct TxPanel {
     pic_job: Option<PicJob>,
     pic_result: Option<(PicKey, PicResult)>,
     pic_tex: Option<(PicKey, TextureHandle)>,
+    /// The last file or message wrapped by `container::pack_auto`, so the
+    /// window does not compress it again on every frame. A `RefCell` lets the
+    /// `&self` methods that draw the timeline fill it in.
+    packed: RefCell<Option<(PackKey, Arc<Vec<u8>>)>>,
     /// Send speech: a recording or a WAV, as Codec2.
     voice: bool,
     /// Send a text message (a CQ call, chat) instead of a file.
@@ -237,6 +251,7 @@ impl Default for TxPanel {
             pic_job: None,
             pic_result: None,
             pic_tex: None,
+            packed: RefCell::new(None),
             voice: false,
             text: false,
             message: String::new(),
@@ -1213,11 +1228,15 @@ impl TxPanel {
                 _ => return Err("the picture is still being prepared: try again".into()),
             }
         } else {
-            let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let name = path
-                .file_name()
-                .map_or("file".to_string(), |n| n.to_string_lossy().into_owned());
-            (name, data, PayloadType::File)
+            let stream = self.packed_file(path)?;
+            (String::new(), stream.to_vec(), PayloadType::File)
+        };
+        // A picture is a JPEG, which does not compress: it goes plain, so its
+        // front can be drawn as it arrives. A file is already packed.
+        let stream = if ptype == PayloadType::Picture {
+            container::pack(&name, &data)
+        } else {
+            data
         };
         let spec = SendSpec {
             profile: self.profile,
@@ -1230,7 +1249,7 @@ impl TxPanel {
             parity: self.parity / 100.0,
             passes: self.repeat.max(1),
         };
-        let segs = segments(&spec, &container::pack(&name, &data))?;
+        let segs = segments(&spec, &stream)?;
         let chips = transmission_chips(&segs).ok_or("cannot build the header")?;
         let audio = chips_to_audio_at(&chips, self.band(), f64::from(rate), self.level, 1.0, 1.0);
         let audio = self.with_lead(rate, &call, audio);
@@ -1581,9 +1600,46 @@ impl TxPanel {
             parity: self.parity / 100.0,
             passes: self.repeat.max(1),
         };
-        // As `plan_text` sends it: at depth 1, in a container with no name.
-        let stream = container::pack("", text.as_bytes()).len();
+        // As `plan_text` sends it: at depth 1, in a container with no name,
+        // compressed when that saves frames (`text_stream`). The key holds the
+        // settings too, since they set the frame size.
+        let key = PackKey::Text(text.clone(), format!("{spec:?}"));
+        let stream = self
+            .packed(key, || Ok(decdsss_link::text::text_stream(&spec, &text)))
+            .map_err(Problem)?
+            .len();
         timeline(&spec, stream).map_err(Problem)
+    }
+
+    /// The stream for `key`: the one held if it was made from the same thing,
+    /// else `make`'s, which is then held.
+    fn packed(
+        &self,
+        key: PackKey,
+        make: impl FnOnce() -> Result<Vec<u8>, String>,
+    ) -> Result<Arc<Vec<u8>>, String> {
+        if let Some((k, s)) = self.packed.borrow().as_ref()
+            && *k == key
+        {
+            return Ok(s.clone());
+        }
+        let s = Arc::new(make()?);
+        *self.packed.borrow_mut() = Some((key, s.clone()));
+        Ok(s)
+    }
+
+    /// The file at `path` in its container, compressed when that is shorter.
+    fn packed_file(&self, path: &Path) -> Result<Arc<Vec<u8>>, String> {
+        let err = |e: std::io::Error| format!("{}: {e}", path.display());
+        let meta = std::fs::metadata(path).map_err(err)?;
+        let key = PackKey::File(path.to_path_buf(), meta.len(), meta.modified().ok());
+        self.packed(key, || {
+            let data = std::fs::read(path).map_err(err)?;
+            let name = path
+                .file_name()
+                .map_or("file".to_string(), |n| n.to_string_lossy().into_owned());
+            Ok(container::pack_auto(&name, &data).0)
+        })
     }
 
     /// The transmission as set up, worked out without building it.
@@ -1629,15 +1685,10 @@ impl TxPanel {
                 _ => return Err(Waiting("preparing the picture…")),
             }
         } else {
-            let name = path
-                .file_name()
-                .map_or("file".to_string(), |n| n.to_string_lossy().into_owned());
-            let len = std::fs::metadata(path)
-                .map_err(|e| Problem(format!("{}: {e}", path.display())))?
-                .len();
-            // The container adds a fixed head and tail to the file (`container::pack`).
+            // The file as it will be sent: in its container, compressed when
+            // that is shorter (`container::pack_auto`).
             (
-                container::pack(&name, &[]).len() + len as usize,
+                self.packed_file(path).map_err(Problem)?.len(),
                 PayloadType::File,
             )
         };

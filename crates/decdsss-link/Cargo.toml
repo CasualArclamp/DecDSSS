@@ -14,6 +14,8 @@ decdsss-core = { path = "../decdsss-core" }
 decdsss-dsp = { path = "../decdsss-dsp" }
 decdsss-fec = { path = "../decdsss-fec" }
 decdsss-phy = { path = "../decdsss-phy" }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["encoder", "optimization", "std"] }
+ppmd-rust = "1.5"
 
 [dev-dependencies]
 decdsss-chan = { path = "../decdsss-chan" }

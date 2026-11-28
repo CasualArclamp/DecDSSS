@@ -723,10 +723,19 @@ fn tx(
                 std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?
             }
         };
-        let stream = container::pack(&name, &data);
+        // A file is compressed (LZMA2 or PPMd) when that makes it shorter; a
+        // picture is a JPEG and goes plain, so its front draws as it arrives.
+        let (stream, method) = if matches!(payload, Payload::Picture(_)) {
+            (container::pack(&name, &data), None)
+        } else {
+            container::pack_auto(&name, &data)
+        };
+        let packed = method.map_or(String::new(), |m| {
+            format!(" ({} to {} bytes)", m.label(), stream.len())
+        });
         let plan = plan(&spec, &stream).map_err(anyhow::Error::msg)?;
         let summary = format!(
-            "{}: {} bytes → {} data + {} coded frames in the first pass ({} pass(es), {} frames of {} bytes in all, {} segment(s)), {} {} depth {depth}",
+            "{}: {} bytes{packed} → {} data + {} coded frames in the first pass ({} pass(es), {} frames of {} bytes in all, {} segment(s)), {} {} depth {depth}",
             name,
             data.len(),
             plan.data_frames,
