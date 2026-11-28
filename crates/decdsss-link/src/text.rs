@@ -9,7 +9,7 @@
 
 use crate::assemble::ReceivedFile;
 use crate::container;
-use crate::send::{Plan, SendSpec, plan};
+use crate::send::{Plan, SendSpec, plan, timeline};
 use decdsss_phy::framing::PayloadType;
 
 /// Longest message sent, bytes of UTF-8 (about 15 frames at the robust end).
@@ -52,7 +52,31 @@ pub fn plan_text(spec: &SendSpec, text: &str) -> Result<Plan, String> {
         depth: 1,
         ..spec.clone()
     };
-    plan(&spec, &container::pack("", text.as_bytes()))
+    plan(&spec, &text_stream(&spec, &text))
+}
+
+/// The stream a tidied message goes out as with `spec`: compressed
+/// (`container::pack_auto`) when that takes fewer data frames, else plain. A
+/// plain message reads out frame by frame while it arrives; a compressed one
+/// shows only when it is whole, so it must earn that with less air time.
+pub fn text_stream(spec: &SendSpec, text: &str) -> Vec<u8> {
+    let plain = container::pack("", text.as_bytes());
+    let (packed, method) = container::pack_auto("", text.as_bytes());
+    if method.is_none() {
+        return plain;
+    }
+    let spec = SendSpec {
+        ptype: PayloadType::Text,
+        depth: 1,
+        ..spec.clone()
+    };
+    let frames = |len| timeline(&spec, len).map(|t| t.data_frames).ok();
+    match (frames(packed.len()), frames(plain.len())) {
+        (Some(z), Some(p)) if z < p => packed,
+        // Too long to send plain, short enough compressed.
+        (Some(_), None) => packed,
+        _ => plain,
+    }
 }
 
 /// The message in a received file, if it is one.
@@ -119,9 +143,23 @@ mod tests {
         use crate::assemble::Assembler;
         use decdsss_phy::rx::payload::BlockResult;
 
-        let msg: String = (0..40).map(|i| format!("word{i} ")).collect();
+        // Words with no repeats, so compression saves no frame and it goes
+        // plain (a repeated phrase would go compressed and show only whole).
+        let mut x = 7u32;
+        let msg: String = (0..40)
+            .map(|_| {
+                (0..5)
+                    .map(|_| {
+                        x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                        char::from(b'a' + ((x >> 16) % 26) as u8)
+                    })
+                    .chain([' '])
+                    .collect::<String>()
+            })
+            .collect();
         let msg = tidy(&msg);
         let p = plan_text(&spec(), &msg).unwrap();
+        assert_eq!(&text_stream(&spec(), &msg)[..2], b"DS", "plain");
         assert!(p.data_frames > 2, "long enough to take several frames");
         let header = &p.segments[0].header;
         let mut asm = Assembler::new();
@@ -152,6 +190,45 @@ mod tests {
         assert!(shown.windows(2).all(|w| w[0].len() <= w[1].len()));
         assert!(shown.last().unwrap().len() > shown[0].len());
         assert!(shown.last().unwrap().len() < msg.len());
+    }
+
+    #[test]
+    fn a_repetitive_message_goes_compressed_in_fewer_frames() {
+        use crate::assemble::Assembler;
+        use decdsss_phy::rx::payload::BlockResult;
+
+        let msg = tidy(&"CQ CQ CQ de VK2ABC VK2ABC VK2ABC pse K. ".repeat(20));
+        let plain = plan(
+            &SendSpec {
+                ptype: PayloadType::Text,
+                depth: 1,
+                ..spec()
+            },
+            &container::pack("", msg.as_bytes()),
+        )
+        .unwrap();
+        let p = plan_text(&spec(), &msg).unwrap();
+        assert!(p.data_frames < plain.data_frames, "{} vs {}", p.data_frames, plain.data_frames);
+        let header = &p.segments[0].header;
+        let mut asm = Assembler::new();
+        let got = p
+            .segments
+            .iter()
+            .flat_map(|s| s.frames.iter())
+            .find_map(|f| {
+                let block = BlockResult {
+                    index: 0,
+                    first_frame: 0,
+                    frames: vec![Some(f.clone())],
+                    iterations: vec![],
+                    fingers: vec![],
+                    freq_hz: 0.0,
+                    snr_db: 0.0,
+                };
+                asm.push(header, &block)
+            })
+            .unwrap();
+        assert_eq!(read(&got).as_deref(), Some(msg.as_str()));
     }
 
     #[test]

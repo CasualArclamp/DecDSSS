@@ -658,6 +658,23 @@ CRC-16 (headers) and CRC-32 (payload frames).
   frames missing, not `K`. A 2400-byte file through slow fading that lost 3–5
   frames of 38 a pass now arrives in one pass with 10 coded frames (4 of 5
   seeds; the fifth lost 13 of 48, more than the code covers).
+- **Compression** (done): before a file is cut into shards, the sender tries
+  LZMA2 (`lzma-rust2`) and PPMd variant I (`ppmd-rust`, orders 3, 4, 6, 8 and 16,
+  a model of 64 times the file size, up to 64 MiB) in parallel threads, and keeps
+  the smallest (`link::compress`). Each result is expanded again and compared
+  before it is used. It then goes in a second container form, `"DC"`, which adds
+  the method (3 bytes) and the original length; the CRC-32 is over the original
+  data. A file that does not get smaller (a JPEG, a ZIP) stays in the plain `"DS"`
+  form, and pictures always do, so their front still draws while they arrive.
+  A message goes compressed only when that takes fewer data frames, because a
+  plain message reads out frame by frame and a compressed one only when whole.
+  Files over 2 MiB are not tried. Receivers before v0.0.11 know only `"DS"`.
+  *Measured* (`compress::tests::measure_sizes`, bytes out for LZMA2 / best PPMd):
+  DESIGN.md, first 600 bytes 451 / 375, first 6000 bytes 2977 / 2596, all
+  144636 bytes 49897 / 41671; `tx.rs` (82304) 19398 / 16342; the 1 MB PNG
+  screenshot 829099 / 757670. Through the modem: a 6000-byte Markdown file went
+  out as 2965 bytes, 30 data frames instead of 59 at DS4 3/4 (104-byte frames,
+  CLI summary), and came back byte for byte.
 - **Pictures** (M3, done): a progressive JPEG, pure Rust (`jpeg-encoder` to write
   it, `zune-jpeg` through `image` to read it; no C code, unlike COFDMtv's
   mozjpeg/libwebp route). The picture is scaled (Lanczos) to the largest size of a
