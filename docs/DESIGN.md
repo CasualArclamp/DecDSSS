@@ -1215,6 +1215,8 @@ print.
       measured modes gave this value.
     - Eb/N0 is the symbol SNR over the last 1.5 s minus 10·log10 of the information
       bits in a symbol. The pilots count as air time. The padding does not count.
+    - For the DS-PSK and `dsc` modes the symbol SNR is that of the channel. All the
+      paths count as signal. See "The SNR reading" under Verification.
     - The SNR of CSK is that of the main path alone. Thus with multipath the CSK margin
       reads low.
   - Symbol SNR, carrier and E−L as numbers.
@@ -3044,6 +3046,57 @@ Limits, not measured: a linear equaliser of 25 taps cannot remove a null in the 
 only, not `dsc` or CSK. The I/Q branches are decoded separately; a joint equaliser on
 the two sidebands was not built (the channel fit above gives it 6 to 7 dB more than one
 sideband).
+
+### The SNR reading (2026-12-06)
+
+The card's symbol SNR and margin read too low for the DS-PSK modes. There were two
+causes.
+
+- The strip took the error of a displayed symbol against the nearest QPSK point. The
+  displayed symbol is rotated by one pilot's gain. The noise of that gain went into
+  the error.
+- On a channel with echoes, the echoes of the other symbols count as noise after the
+  rake. The channel itself is much better than that at a low spreading factor.
+
+The receiver now measures as follows.
+
+- The strip takes the noise from the second difference of the pilot gains. The signal
+  is the power of each finger's gain less its noise, added over the fingers. No
+  decision goes into it. The noise is a running mean over 2 s.
+- A block that decodes gives the chips that were sent. A least-squares fit of a short
+  channel to the samples leaves the noise (`rx/chansnr.rs`). The result is the Es/N0
+  of the channel, all paths counted. The block's SNR is this value.
+- The strip adds the difference between the channel's value and the rake's value of
+  the last decoded block. The difference is never below zero.
+
+Measured with `measure_snr_reading` (`sim.rs`, one transmission of 3 blocks for each
+point, 2k4 profile). The values are the reading minus the true Es/N0, in dB, at an
+Eb/N0 of 5 dB to 26 dB.
+
+| Mode | Channel | Strip before | Strip now | Block before | Block now |
+|---|---|---|---|---|---|
+| DS1 1/2 | AWGN | −5.8 to −3.9 | +0.3 | +0.1 to +0.2 | −0.1 to 0.0 |
+| DS2 3/4 | AWGN | −4.5 to −3.6 | 0.0 | −0.1 to 0.0 | 0.0 |
+| DS16 1/2 | AWGN | −4.7 to −3.3 | +0.3 to +0.4 | +0.1 to +0.3 | 0.0 |
+| DS64 1/2 | AWGN | −3.5 to −3.3 | +0.4 to +0.6 | −0.2 | 0.0 |
+| dsc16 1/2 | AWGN | not measured | 0.0 to +0.1 | −0.1 to 0.0 | 0.0 to +0.1 |
+| DS2 3/4 | moderate, 8 dB to 26 dB | not measured | −3.0 to −1.3 | −24.5 to −8.6 | −0.7 to +0.1 |
+| DS16 1/2 | moderate, 8 dB to 26 dB | not measured | −1.1 to +0.4 | −12.7 to −2.8 | +0.4 to +0.6 |
+
+Off the air (the two I/Q recordings of "The decision-directed equaliser", upper
+sideband, 28 blocks each): the block's SNR was −7 dB to +4 dB. It is now 21 dB to
+23 dB on one recording and 19 dB to 22 dB on the other. A separate fit in Python gave
+20.9 dB for a 20 ms window.
+
+Limits:
+
+- The fit uses a window of 20 ms. A channel that moves in that time leaves a part of
+  the signal in the noise. Thus on a fast channel the value is a lower limit.
+- A block that does not decode has no channel value. Its SNR is the value after the
+  rake.
+- The strip of the first block has no difference to add. On a channel with echoes it
+  reads low until the first block decodes.
+- The CSK modes are not changed.
 
 ### Not yet measured
 

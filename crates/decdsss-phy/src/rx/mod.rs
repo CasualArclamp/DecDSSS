@@ -9,6 +9,7 @@
 //! receiver per profile on the same audio.
 
 pub mod acq;
+pub mod chansnr;
 pub mod ddeq;
 pub mod despread;
 pub mod frontend;

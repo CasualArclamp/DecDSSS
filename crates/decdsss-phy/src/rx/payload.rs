@@ -28,6 +28,7 @@
 //! over lag and carrier on what is known of its signal, for as long as a minute, and
 //! puts the track where it finds it ([`reacq`]).
 
+use super::chansnr;
 use super::ddeq;
 use super::despread::{
     Track, cdm_data, csk_bit_llrs, despread, ln_i0, sign_llr, sum, walsh_correlate, walsh_one,
@@ -253,6 +254,11 @@ const DDEQ_ALIGN_NEAR: i64 = 4;
 /// The least error power the equaliser's LLRs are scaled by (17 dB).
 const DDEQ_VAR_FLOOR: f64 = 0.02;
 
+/// The time the strip's noise figure is averaged over, seconds (a running mean).
+/// A choice: long against half a second of pilots, short against the changes of
+/// a receiver's gain control.
+const PILOT_NOISE_S: f64 = 2.0;
+
 fn debug_usize(name: &'static str) -> Option<usize> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
@@ -394,7 +400,9 @@ pub struct BlockResult {
     pub iterations: Vec<usize>,
     pub fingers: Vec<Finger>,
     pub freq_hz: f64,
-    /// Symbol-rate SNR estimate, dB (Es/N0 of a data symbol).
+    /// Es/N0 of a data symbol, dB. For a DS-PSK or `dsc` block that decoded it
+    /// is the channel's, all paths counted ([`chansnr`]); for one that did not,
+    /// and for CSK, the ratio after the rake.
     pub snr_db: f64,
 }
 
@@ -416,7 +424,9 @@ pub struct Live {
     pub diffs: Vec<Iq>,
     /// The timing loop's early, prompt and late magnitudes, prompt = 1.
     pub epl: [f32; 3],
-    /// Symbol-rate SNR (dB), about one point every half second.
+    /// Es/N0 of a data symbol (dB), about one point every half second. DS-PSK
+    /// and `dsc`: the pilots' ratio after the rake, plus what the channel's
+    /// ratio of the last decoded block was above the rake's.
     pub snr_db: Vec<f32>,
     /// The carrier offset (Hz) at the same points.
     pub freq_hz: Vec<f32>,
@@ -632,9 +642,6 @@ struct DsWork {
     shifted: f64,
     /// The previous displayed symbol, for the differential plot.
     prev_z: Option<Iq>,
-    /// Running mean of the squared distance of a displayed symbol from its
-    /// nearest QPSK point: 1/this is the symbol-rate SNR.
-    err2: f32,
     /// Snapshots of the tracking state at the watch's windows, the block's
     /// start first.
     snaps: Vec<DsSnap>,
@@ -668,7 +675,6 @@ struct DsSnap {
     s_lo: usize,
     shifted: f64,
     prev_z: Option<Iq>,
-    err2: f32,
     dll: Dll,
     fingers: Vec<Finger>,
     finger_age: Vec<u8>,
@@ -701,6 +707,13 @@ pub struct PayloadRx {
     strip_count: usize,
     strip_signal: f64,
     strip_noise: f64,
+    /// The noise of a pilot gain, a running mean over `PILOT_NOISE_S`, and the
+    /// gains that went into it so far.
+    pilot_noise: f64,
+    pilot_noise_n: usize,
+    /// What the channel's Es/N0 of the last decoded block was above the rake's,
+    /// dB (0 or more): the strip adds it to the rake's figure.
+    lift_db: f64,
     /// Set when the end-of-transmission postamble was heard: the peak-over-median
     /// ratio of its delay profile.
     eot: Option<f32>,
@@ -757,6 +770,9 @@ impl PayloadRx {
             strip_count: 0,
             strip_signal: 0.0,
             strip_noise: 0.0,
+            pilot_noise: 0.0,
+            pilot_noise_n: 0,
+            lift_db: 0.0,
             eot: None,
             eot_probed: false,
             eot_pending: None,
@@ -1080,7 +1096,6 @@ impl PayloadRx {
                     ts: Vec::with_capacity(s_count),
                     shifted: 0.0,
                     prev_z: None,
-                    err2: 0.5,
                     snaps: Vec::new(),
                     search: false,
                     replay_until: 0,
@@ -2292,6 +2307,7 @@ impl PayloadRx {
                 );
                 self.live.trace_dt = t_pilot;
                 wk.pilot_no += 1;
+                self.strip_pilot(wk, t_pilot, 1);
                 if wk.pilot_no.is_multiple_of(freq_every) {
                     wk.t.freq += freq_correction(wk.freq_acc, wk.freq_norm, lag as f64 * t_pilot);
                     wk.t.freq =
@@ -2326,6 +2342,7 @@ impl PayloadRx {
                         push_cap(&mut self.live.pilot_trace, wk.g[k][0] / amp_p, LIVE_POINTS);
                         self.live.trace_dt = t_pilot;
                         wk.pilot_no += 1;
+                        self.strip_pilot(wk, t_pilot, per);
                         if wk.pilot_no.is_multiple_of(freq_every) && !debug_frozen("cdm_loop") {
                             wk.t.freq += freq_correction(wk.freq_acc, wk.freq_norm, t_pilot);
                             wk.t.freq = wk
@@ -2338,7 +2355,7 @@ impl PayloadRx {
                     }
                 }
                 if wk.pilot_no > 0 {
-                    self.show_ds_symbol(wk, s, t_sym, (amp_d, amp_p));
+                    self.show_ds_symbol(wk, s, (amp_d, amp_p));
                 }
             }
             if s.is_multiple_of(8) {
@@ -2415,10 +2432,9 @@ impl PayloadRx {
     }
 
     /// A data symbol for the display, rotated by the latest pilot's gain (the
-    /// estimate the decoder will refine) and scaled to unit amplitude; its error
-    /// against the nearest QPSK point feeds the SNR strip. `amps` are a `dsc` chip's
-    /// data and pilot amplitudes ([`cdm_amplitudes`]).
-    fn show_ds_symbol(&mut self, wk: &mut DsWork, s: usize, t_sym: f64, amps: (f32, f32)) {
+    /// estimate the decoder will refine) and scaled to unit amplitude. `amps` are a
+    /// `dsc` chip's data and pilot amplitudes ([`cdm_amplitudes`]).
+    fn show_ds_symbol(&mut self, wk: &mut DsWork, s: usize, amps: (f32, f32)) {
         let mut z = Iq::new(0.0, 0.0);
         let mut pw = 0.0f32;
         for fi in 0..SLOTS {
@@ -2441,20 +2457,93 @@ impl PayloadRx {
             push_cap(&mut self.live.diffs, z * p.conj(), LIVE_POINTS);
         }
         wk.prev_z = Some(z);
-        // The error against the nearest QPSK point, averaged: its
-        // inverse is the SNR of a symbol after combining.
-        let k = std::f32::consts::FRAC_1_SQRT_2;
-        let e = (z.re.abs() - k).powi(2) + (z.im.abs() - k).powi(2);
-        wk.err2 += 0.02 * (e - wk.err2);
-        // Unit-amplitude symbols: signal 1, noise the mean error. A `dsc` data part
-        // has 1 − β of the symbol's energy, and the strip reads as a whole symbol's
-        // Es/N0 (Eb/N0 is taken from it), so it counts 1/(1 − β).
-        let signal = if wk.cdm {
-            1.0 / (1.0 - CDM_PILOT_SHARE)
-        } else {
-            1.0
+    }
+
+    /// Gives the SNR strip the pilot gain before the newest one (the newest is
+    /// the right-hand neighbour its noise figure needs). The noise is the
+    /// second difference of the main finger's gains, as `finish_ds` takes it:
+    /// var(g_k − (g_{k−1}+g_{k+1})/2) = 1.5 σ², and a channel that changes
+    /// slowly cancels. The signal is each finger's |g_k|² less its own noise,
+    /// added over the fingers: the Es/N0 of a symbol after the rake combines.
+    /// No decision goes into it, so it does not read high in noise, and the
+    /// noise in the gain that rotates a displayed symbol does not go into it
+    /// (the nearest-point error it replaces read 3 to 6 dB low, measured with
+    /// `measure_snr_reading`).
+    ///
+    /// For `dsc` a gain is the mean of `chunk` symbols of the pilot code, which
+    /// has β of a symbol's energy: a whole symbol's signal is 1/β of the
+    /// gain's and its noise `chunk` times the gain's.
+    fn strip_pilot(&mut self, wk: &DsWork, t_pilot: f64, chunk: usize) {
+        let Some(k) = wk.pilot_no.checked_sub(2).filter(|&k| k >= 1) else {
+            return;
         };
-        self.strip(signal, wk.err2.max(1e-4), wk.t.freq, t_sym);
+        let g = &wk.g;
+        let noise_of =
+            |fi: usize| (g[k][fi] - (g[k - 1][fi] + g[k + 1][fi]) * 0.5).norm_sqr() / 1.5;
+        let noise = noise_of(0);
+        // Rust note: one sample of this can be below zero; the strip adds half
+        // a second of them before it takes the ratio.
+        let signal: f32 = (0..SLOTS)
+            .map(|fi| g[k][fi].norm_sqr() - noise_of(fi))
+            .sum();
+        // The noise as a running mean: half a second holds few pilots at a high
+        // spreading factor (9 at SF 16), and a ratio over so few noise samples
+        // reads high (1/x is convex; measured +1.0 dB at DS16).
+        self.pilot_noise_n += 1;
+        let a = (t_pilot / PILOT_NOISE_S).max(1.0 / self.pilot_noise_n as f64);
+        self.pilot_noise += a * (f64::from(noise) - self.pilot_noise);
+        let (signal, noise) = if wk.cdm {
+            (
+                f64::from(signal / CDM_PILOT_SHARE),
+                self.pilot_noise * chunk as f64,
+            )
+        } else {
+            (f64::from(signal), self.pilot_noise)
+        };
+        let lift = 10f64.powf(self.lift_db / 10.0);
+        self.strip((signal * lift) as f32, noise as f32, wk.t.freq, t_pilot);
+    }
+
+    /// The channel's Es/N0 (dB) of a decoded DS-PSK or `dsc` block, from its known
+    /// chips ([`chansnr`]): all the paths count as signal, the echoes included.
+    /// Each symbol's samples are taken on the track it was despread on.
+    fn channel_snr(&self, buf: &Buf, wk: &DsWork, frames: &[Option<Vec<u8>>]) -> Option<f64> {
+        let data: Vec<Vec<u8>> = frames.iter().cloned().collect::<Option<_>>()?;
+        let l = usize::from(self.header.mode.spread);
+        let sent = block_chips(&self.layout, &data, &self.scr, self.chip0);
+        let c64 = |z: Iq| Complex64::new(f64::from(z.re), f64::from(z.im));
+        let main = self.fingers.first().map_or(0.0, |f| f.lag);
+        let mut x = Vec::with_capacity(wk.s_count * l);
+        for (t, moved) in wk.ts.iter().take(wk.s_count) {
+            // As the G-RAKE takes it: a symbol from before the reference last
+            // moved sits that much later.
+            let at = main + wk.shifted - moved;
+            let dphi = t.dphase();
+            for k in 0..l {
+                let (sn, cs) = (t.phase + k as f64 * dphi).sin_cos();
+                let rot = Complex64::new(cs, -sn);
+                let pair = [0.0, 0.5]
+                    .map(|half| c64(buf.at(t.pos + (k as f64 + at + half) * t.step)) * rot);
+                x.push(pair);
+            }
+        }
+        let sent: Vec<Complex64> = sent.iter().map(|&c| c64(c)).collect();
+        chansnr::es_n0_db(&x, &sent, l, f64::from(self.header.profile.chip_rate()))
+    }
+
+    /// Puts the channel's Es/N0 into a decoded block's result in place of the
+    /// rake's, and keeps what it is above the rake's for the strip.
+    fn with_channel_snr(&mut self, buf: &Buf, wk: &DsWork, mut r: BlockResult) -> BlockResult {
+        if debug_frozen("chansnr") {
+            return r;
+        }
+        if let Some(db) = self.channel_snr(buf, wk, &r.frames) {
+            if r.snr_db.is_finite() {
+                self.lift_db = (db - r.snr_db).max(0.0);
+            }
+            r.snr_db = db;
+        }
+        r
     }
 
     /// The tracking state of a DS-PSK block as it stands, for a rewind.
@@ -2471,7 +2560,6 @@ impl PayloadRx {
             s_lo: wk.s_lo,
             shifted: wk.shifted,
             prev_z: wk.prev_z,
-            err2: wk.err2,
             dll: self.dll.clone(),
             fingers: self.fingers.clone(),
             finger_age: self.finger_age.clone(),
@@ -2496,7 +2584,6 @@ impl PayloadRx {
         wk.s_lo = n.s_lo;
         wk.shifted = n.shifted;
         wk.prev_z = n.prev_z;
-        wk.err2 = n.err2;
         wk.ts.truncate(n.s);
         wk.slip = None;
         if wk.slipped_at.is_some_and(|k| k >= n.s) {
@@ -2717,14 +2804,22 @@ impl PayloadRx {
                 }
             }
         }
+        // The block's Es/N0 after the rake, as the strip takes it
+        // ([`Self::strip_pilot`]): each finger's raw gain power less its own
+        // noise, added over the fingers, against the main finger's noise.
         let (mut n_acc, mut n_cnt, mut p_acc) = (0.0f64, 0usize, 0.0f64);
         for k in 1..pilots.saturating_sub(1) {
-            let d = g[k][0] - (g[k - 1][0] + g[k + 1][0]) * 0.5;
-            n_acc += f64::from(d.norm_sqr()) / 1.5;
-            p_acc += f64::from(hs[k][0].norm_sqr());
+            for fi in 0..SLOTS {
+                let d = g[k][fi] - (g[k - 1][fi] + g[k + 1][fi]) * 0.5;
+                let n = f64::from(d.norm_sqr()) / 1.5;
+                if fi == 0 {
+                    n_acc += n;
+                }
+                p_acc += f64::from(g[k][fi].norm_sqr()) - n;
+            }
             n_cnt += 1;
         }
-        let snr = if n_cnt > 0 && n_acc > 0.0 {
+        let snr = if n_cnt > 0 && n_acc > 0.0 && p_acc > 0.0 {
             10.0 * (p_acc / n_acc).log10()
         } else {
             f64::NAN
@@ -2756,10 +2851,11 @@ impl PayloadRx {
         };
         let (start, from) = refine_from(&wk.ts, wk.shifted, wk.slipped_at, wk.start);
         let last = (!debug_frozen("ddeq") && !rake_only() && !no_ddeq()).then_some(&wk);
-        match grake {
+        let r = match grake {
             Some(g) => self.finish(buf, &g, Some(&llrs), last, snr, (start, from)),
             None => self.finish(buf, &llrs, None, last, snr, (start, from)),
-        }
+        };
+        self.with_channel_snr(buf, &wk, r)
     }
 
     /// The decision-directed equaliser's LLRs for a DS-PSK block (see [`ddeq`]).
@@ -2907,6 +3003,7 @@ impl PayloadRx {
         // DS-PSK's pilot gains), and the power subtraction that cuts a finger which is
         // not clearly above what its smoothed estimate carries of it.
         let mut var0 = f64::NAN;
+        let mut p_all = 0.0f64;
         for fi in 0..SLOTS {
             let (mut acc, mut cnt) = (0.0f64, 0usize);
             for k in 1..s_count.saturating_sub(1) {
@@ -2921,6 +3018,9 @@ impl PayloadRx {
             if fi == 0 {
                 var0 = var_raw;
             }
+            // The finger's raw power less its own noise, as the strip takes it.
+            p_all += raw.iter().map(|r| f64::from(r[fi].norm_sqr())).sum::<f64>() / s_count as f64
+                - var_raw;
             let var = (ng * var_raw) as f32;
             for h in hs.iter_mut() {
                 let p = h[fi].norm_sqr();
@@ -2931,9 +3031,9 @@ impl PayloadRx {
         }
         // A whole symbol's Es/N0: the raw estimate is the pilot over its amplitude, so
         // its SNR is β times the symbol's.
-        let p_main = hs.iter().map(|h| f64::from(h[0].norm_sqr())).sum::<f64>() / s_count as f64;
-        let snr = if var0 > 0.0 {
-            10.0 * (p_main / (var0 * f64::from(CDM_PILOT_SHARE))).log10()
+        // The fingers' powers are added: the ratio after the rake combines.
+        let snr = if var0 > 0.0 && p_all > 0.0 {
+            10.0 * (p_all / (var0 * f64::from(CDM_PILOT_SHARE))).log10()
         } else {
             f64::NAN
         };
@@ -2947,7 +3047,8 @@ impl PayloadRx {
             llrs.push(4.0 * z.im);
         }
         let (start, from) = refine_from(&wk.ts, wk.shifted, wk.slipped_at, wk.start);
-        self.finish(buf, &llrs, None, None, snr, (start, from))
+        let r = self.finish(buf, &llrs, None, None, snr, (start, from));
+        self.with_channel_snr(buf, &wk, r)
     }
 
     /// The G-RAKE's LLRs for a DS-PSK block (see [`grake`]): at every pilot, the
