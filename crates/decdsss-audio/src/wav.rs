@@ -28,6 +28,39 @@ pub fn sample_rate(path: &Path) -> Result<u32> {
     Ok(hound::WavReader::open(path)?.spec().sample_rate)
 }
 
+/// The number of channels of a WAV file.
+pub fn channels(path: &Path) -> Result<u16> {
+    Ok(hound::WavReader::open(path)?.spec().channels)
+}
+
+/// Reads a whole two-channel WAV as I/Q pairs (I on the left channel, Q on the
+/// right, as a KiwiSDR and most SDR programs write them) and its sample rate.
+pub fn read_iq(path: &Path) -> Result<(Vec<[f32; 2]>, u32)> {
+    let mut r = hound::WavReader::open(path)?;
+    let spec = r.spec();
+    if spec.channels != 2 {
+        return Err(Error::InvalidArgument(format!(
+            "an I/Q recording has two channels, this file has {}",
+            spec.channels
+        )));
+    }
+    let flat: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Int => {
+            let scale = 1.0 / (1u64 << (spec.bits_per_sample - 1)) as f32;
+            r.samples::<i32>()
+                .map(|s| s.map(|v| v as f32 * scale))
+                .collect::<std::result::Result<_, _>>()?
+        }
+        hound::SampleFormat::Float => r.samples::<f32>().collect::<std::result::Result<_, _>>()?,
+    };
+    Ok((
+        // Rust note: `as_chunks` cuts the slice into arrays of two; a last odd
+        // sample, if the file has one, is left out.
+        flat.as_chunks::<2>().0.to_vec(),
+        spec.sample_rate,
+    ))
+}
+
 /// Reads a whole WAV as mono f32 (channels averaged) and its sample rate.
 pub fn read(path: &Path) -> Result<(Vec<f32>, u32)> {
     let mut all = Vec::new();

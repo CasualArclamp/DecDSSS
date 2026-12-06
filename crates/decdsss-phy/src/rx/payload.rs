@@ -28,6 +28,7 @@
 //! over lag and carrier on what is known of its signal, for as long as a minute, and
 //! puts the track where it finds it ([`reacq`]).
 
+use super::ddeq;
 use super::despread::{
     Track, cdm_data, csk_bit_llrs, despread, ln_i0, sign_llr, sum, walsh_correlate, walsh_one,
 };
@@ -117,6 +118,14 @@ fn debug_frozen(what: &str) -> bool {
     cfg!(test)
         && std::env::var("DEBUG_FREEZE")
             .is_ok_and(|v| v == "all" || v.split(',').any(|w| w == what))
+}
+
+/// Measurement switch (environment `DECDSSS_NO_DDEQ`, any value): the
+/// decision-directed equaliser ([`ddeq`]) is not tried on a DS-PSK block that the
+/// G-RAKE and the rake did not decode, as before it was added. Read once.
+fn no_ddeq() -> bool {
+    static NO_DDEQ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NO_DDEQ.get_or_init(|| std::env::var_os("DECDSSS_NO_DDEQ").is_some())
 }
 
 /// Measurement switch (environment `DECDSSS_RAKE_ONLY`, any value): DS-PSK
@@ -227,6 +236,23 @@ fn cdm_chunk(sf: usize) -> usize {
 
 /// A measurement knob: the environment variable `name` as a number, read once a
 /// name (tests and measurements only; unset in use).
+/// Chips before and after the main path that the decision-directed equaliser's
+/// taps reach, and the memory of its least squares, seconds.
+const DDEQ_BEFORE: usize = 5;
+const DDEQ_AFTER: usize = 7;
+const DDEQ_MEMORY_S: f64 = 0.06;
+/// How far either side of the tracker's place the equaliser looks for the signal,
+/// seconds (the rewind's own reach, `rewind::SLIP_REACH_S`, is 60 ms), how many
+/// pilots are summed coherently in that search, and the factor by which the
+/// tracker's place is preferred.
+const DDEQ_ALIGN_REACH_S: f64 = 0.06;
+const DDEQ_ALIGN_PILOTS: usize = 8;
+const DDEQ_ALIGN_PREFER: f64 = 1.5;
+/// Chips either side of the tracker's place that count as that place.
+const DDEQ_ALIGN_NEAR: i64 = 4;
+/// The least error power the equaliser's LLRs are scaled by (17 dB).
+const DDEQ_VAR_FLOOR: f64 = 0.02;
+
 fn debug_usize(name: &'static str) -> Option<usize> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
@@ -1095,6 +1121,22 @@ impl PayloadRx {
         (frames, iters)
     }
 
+    /// Decodes `llrs` and fills in the codewords that `frames` does not have yet.
+    fn decode_missing(
+        &self,
+        llrs: &[f32],
+        frames: &mut [Option<Vec<u8>>],
+        iterations: &mut [usize],
+    ) {
+        let (frames2, iterations2) = self.decode(llrs);
+        for (i, f2) in frames2.into_iter().enumerate() {
+            if frames[i].is_none() && f2.is_some() {
+                frames[i] = f2;
+                iterations[i] = iterations2[i];
+            }
+        }
+    }
+
     /// Decodes a block's LLRs and finishes it. A codeword `llrs` does not decode
     /// is tried again from `fallback` (the rake's, behind the G-RAKE's).
     fn finish(
@@ -1102,9 +1144,11 @@ impl PayloadRx {
         buf: &Buf,
         llrs: &[f32],
         fallback: Option<&[f32]>,
+        last: Option<&DsWork>,
         snr_db: f64,
-        block_start: Track,
-        from_symbol: usize,
+        // Where the known-chip refinement starts: the track at a symbol, and the
+        // symbol (a tuple, to keep the argument count down).
+        (block_start, from_symbol): (Track, usize),
     ) -> BlockResult {
         #[cfg(test)]
         {
@@ -1117,13 +1161,14 @@ impl PayloadRx {
         self.live.soft = coded[coded.len() - n..].to_vec();
         let (mut frames, mut iterations) = self.decode(llrs);
         if let Some(fb) = fallback.filter(|_| frames.iter().any(Option::is_none)) {
-            let (frames2, iterations2) = self.decode(fb);
-            for (i, f2) in frames2.into_iter().enumerate() {
-                if frames[i].is_none() && f2.is_some() {
-                    frames[i] = f2;
-                    iterations[i] = iterations2[i];
-                }
-            }
+            self.decode_missing(fb, &mut frames, &mut iterations);
+        }
+        // The decision-directed equaliser, made only when something is still
+        // missing: it costs three passes over the block.
+        if let Some(wk) = last.filter(|_| frames.iter().any(Option::is_none))
+            && let Some(dd) = self.ddeq_llrs(buf, wk)
+        {
+            self.decode_missing(&dd, &mut frames, &mut iterations);
         }
         let first_frame = usize::from(self.header.frame0) + self.next_block * self.layout.depth;
         self.fresh = false;
@@ -2102,7 +2147,7 @@ impl PayloadRx {
         }
         let snr = 10.0 * (amp2[0] / sigma2[0].max(1e-30)).log10();
         let (start, from) = refine_from(&wk.ts, wk.shifted, wk.slipped_at, wk.start);
-        self.finish(buf, &llrs, None, snr, start, from)
+        self.finish(buf, &llrs, None, None, snr, (start, from))
     }
 
     /// Processes DS-PSK symbols while the buffer holds them; true when the
@@ -2710,10 +2755,132 @@ impl PayloadRx {
             self.grake_llrs(buf, &wk, &hs, var_g0)
         };
         let (start, from) = refine_from(&wk.ts, wk.shifted, wk.slipped_at, wk.start);
+        let last = (!debug_frozen("ddeq") && !rake_only() && !no_ddeq()).then_some(&wk);
         match grake {
-            Some(g) => self.finish(buf, &g, Some(&llrs), snr, start, from),
-            None => self.finish(buf, &llrs, None, snr, start, from),
+            Some(g) => self.finish(buf, &g, Some(&llrs), last, snr, (start, from)),
+            None => self.finish(buf, &llrs, None, last, snr, (start, from)),
         }
+    }
+
+    /// The decision-directed equaliser's LLRs for a DS-PSK block (see [`ddeq`]).
+    /// The chips are taken on one straight line from the block's first symbol,
+    /// at the clock and carrier the block started with: the loops' own moves
+    /// inside the block are not followed, the equaliser's taps follow the signal
+    /// themselves. The taps reach from `DDEQ_BEFORE` chips before the main path to
+    /// `DDEQ_AFTER` after it. None for a block with no symbols.
+    fn ddeq_llrs(&self, buf: &Buf, wk: &DsWork) -> Option<Vec<f32>> {
+        let l = usize::from(self.header.mode.spread);
+        let (t0, _) = *wk.ts.first()?;
+        let before = debug_usize("DEBUG_DDEQ_BEFORE").unwrap_or(DDEQ_BEFORE);
+        let after = debug_usize("DEBUG_DDEQ_AFTER").unwrap_or(DDEQ_AFTER);
+        let memory = debug_usize("DEBUG_DDEQ_MEMORY")
+            .map_or(DDEQ_MEMORY_S, |ms| ms as f64 / 1000.0)
+            * f64::from(self.header.profile.chip_rate());
+        let taps = 2 * (before + after) + 1;
+        let chips = wk.s_count * l;
+        let dphi = t0.dphase();
+        let c64 = |z: Iq| Complex64::new(f64::from(z.re), f64::from(z.im));
+        // Where the signal is against that line: the pilots' power at each lag,
+        // half a chip apart. The tracker can be chips away from the signal after
+        // a fade or a slip it took wrongly, and the taps reach only so far. The
+        // pilots are summed coherently over `DDEQ_ALIGN_PILOTS` at a time (the
+        // channel holds that long) and those sums' powers added.
+        let reach = (DDEQ_ALIGN_REACH_S * f64::from(self.header.profile.chip_rate())) as i64;
+        let pilots: Vec<usize> = (0..wk.s_count)
+            .filter(|&s| self.layout.is_pilot(s))
+            .collect();
+        let mut best = (0.0f64, 0i64);
+        for half in -2 * reach..=2 * reach {
+            let lag = 0.5 * half as f64;
+            let mut total = 0.0;
+            for (g, group) in pilots.chunks(DDEQ_ALIGN_PILOTS).enumerate() {
+                let mut acc = Complex64::new(0.0, 0.0);
+                for (i, &s) in group.iter().enumerate() {
+                    let p = c64(pilot_symbol(g * DDEQ_ALIGN_PILOTS + i)).conj();
+                    // Rust note: `zip` gives each chip its place `c` in the block.
+                    for (c, &scr) in (s * l..).zip(&wk.scr[s * l..(s + 1) * l]) {
+                        let (sn, cs) = (t0.phase + c as f64 * dphi).sin_cos();
+                        let r = buf.at(t0.pos + (c as f64 + lag) * t0.step);
+                        acc += c64(r) * Complex64::new(cs, -sn) * c64(scr).conj() * p;
+                    }
+                }
+                total += acc.norm_sqr();
+            }
+            // A place the taps reach from the tracker's own is the tracker's own:
+            // the taps do the rest, and they do it better than this search.
+            let (total, half) = if half.abs() <= 2 * DDEQ_ALIGN_NEAR {
+                (total * DDEQ_ALIGN_PREFER, 0)
+            } else {
+                (total, half)
+            };
+            if total > best.0 {
+                best = (total, half);
+            }
+        }
+        let moved = 0.5 * best.1 as f64;
+        let mut x = Vec::with_capacity(chips * taps);
+        let mut power = 0.0f64;
+        for c in 0..chips {
+            let (sn, cs) = (t0.phase + c as f64 * dphi).sin_cos();
+            let rot = Complex64::new(cs, -sn);
+            for j in 0..taps {
+                let d = c as f64 + moved + 0.5 * j as f64 - before as f64;
+                let r = buf.at(t0.pos + d * t0.step);
+                let v = Complex64::new(f64::from(r.re), f64::from(r.im)) * rot;
+                power += v.norm_sqr();
+                x.push(v);
+            }
+        }
+        if power <= 0.0 {
+            return None;
+        }
+        let gain = (x.len() as f64 / power).sqrt();
+        x.iter_mut().for_each(|v| *v *= gain);
+        let scr: Vec<Complex64> = wk.scr[..chips].iter().map(|&z| c64(z)).collect();
+        let mut pilot_no = 0;
+        let known: Vec<Option<Complex64>> = (0..wk.s_count)
+            .map(|s| {
+                self.layout.is_pilot(s).then(|| {
+                    pilot_no += 1;
+                    c64(pilot_symbol(pilot_no - 1))
+                })
+            })
+            .collect();
+        let soft = ddeq::equalise(&ddeq::Block {
+            x: &x,
+            taps,
+            scr: &scr,
+            sf: l,
+            known: &known,
+            memory_chips: memory,
+        });
+        if debug_usize("DEBUG_DDEQ_TRACE").is_some() {
+            let mut v: Vec<f64> = soft.iter().map(|z| z.var).collect();
+            v.sort_by(f64::total_cmp);
+            let q = |f: f64| -10.0 * v[((v.len() - 1) as f64 * f) as usize].log10();
+            eprintln!(
+                "ddeq block {}: SNR dB best tenth {:.1}, median {:.1}, worst tenth {:.1}; pos {:.1} step {:.6} freq {:.2} moved {moved}",
+                self.next_block,
+                q(0.1),
+                q(0.5),
+                q(0.9),
+                t0.pos,
+                t0.step,
+                t0.freq
+            );
+        }
+        let mut llrs = Vec::with_capacity(self.layout.data_symbols() * 2);
+        for (s, z) in soft.iter().enumerate() {
+            if self.layout.is_pilot(s) {
+                continue;
+            }
+            // QPSK on (±1 ± j)/√2 in noise of power `var`: LLR = 2√2·Re y / var.
+            // The floor keeps a run of lucky decisions from claiming certainty.
+            let k = 2.0 * std::f64::consts::SQRT_2 / z.var.max(DDEQ_VAR_FLOOR);
+            llrs.push((k * z.y.re) as f32);
+            llrs.push((k * z.y.im) as f32);
+        }
+        Some(llrs)
     }
 
     /// Pass two of a `dsc` block: each symbol's channel from its own pilot
@@ -2780,7 +2947,7 @@ impl PayloadRx {
             llrs.push(4.0 * z.im);
         }
         let (start, from) = refine_from(&wk.ts, wk.shifted, wk.slipped_at, wk.start);
-        self.finish(buf, &llrs, None, snr, start, from)
+        self.finish(buf, &llrs, None, None, snr, (start, from))
     }
 
     /// The G-RAKE's LLRs for a DS-PSK block (see [`grake`]): at every pilot, the
