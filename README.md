@@ -67,6 +67,11 @@ cargo run --release -p decdsss-cli -- devices
 cargo run --release -p decdsss-cli -- rx --device "CABLE-A Output" --out-dir received
 cargo run --release -p decdsss-cli -- tx data.bin --call VK2ABC --play "CABLE-A Input"
 
+# An I/Q recording of an AM or sideband signal (two channels, a name that ends in _iq,
+# or --iq): rx decodes each sideband, then both, and keeps all the frames. Give two
+# recordings of one transmission from different receivers and their frames go together.
+cargo run --release -p decdsss-cli -- rx kiwi1_iq.wav kiwi2_iq.wav --out-dir received
+
 # A KiwiSDR directly from the network (no browser, no virtual cable): host or web address,
 # dial frequency in kHz; --save keeps the audio as a WAV. The SOURCE of the window also has it.
 cargo run --release -p decdsss-cli -- rx --kiwi kiwi.example.org:8073 --freq 7074 --out-dir received

@@ -10,6 +10,7 @@ pub mod resample;
 pub mod rng;
 pub mod rrc;
 pub mod shaper;
+pub mod sideband;
 
 /// A complex baseband sample.
 pub type Iq = num_complex::Complex32;

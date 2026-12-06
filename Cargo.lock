@@ -740,6 +740,7 @@ dependencies = [
  "decdsss-chan",
  "decdsss-codec2",
  "decdsss-core",
+ "decdsss-dsp",
  "decdsss-image",
  "decdsss-kiwi",
  "decdsss-link",

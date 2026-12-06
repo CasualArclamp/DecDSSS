@@ -532,6 +532,48 @@ rake stops at (|a₀|²+|a₁|²)²/(2|a₀|²|a₁|²). That is 3 dB for equal 
 Verification gives the effect of the G-RAKE on the simulator. It has no measurable
 effect at SF 4 and above, and a large effect at SF 2 and 1 (*DS2 and DS1*).
 
+**Decision-directed equaliser** (`rx/ddeq.rs`, "coast and rewind"). The receiver uses
+it for each DS-PSK block in which the G-RAKE and the rake leave a codeword not decoded.
+The rake and the G-RAKE know the channel from the pilots only. This equaliser learns
+from all chips:
+
+- Its taps are a half chip apart. They extend from 5 chips before the main path to 7
+  chips after it (25 taps).
+- It equalises the chips of a symbol, removes the scrambler, adds the chips and decides
+  the QPSK point. A pilot is a known decision.
+- The decision, spread again, is the target of a least-squares fit with a memory of
+  60 ms. The fit keeps the correlations and solves the taps each 8 chips (Cholesky),
+  with 1 % of the sample power added to the diagonal. A carrier loop of the second
+  order follows the phase that stays.
+- Thus the equaliser coasts on its own decisions between the pilots.
+
+A fade can make the decisions wrong, and then the taps follow them. Thus the equaliser
+goes through the block three times: forward, backward from the end state of the forward
+pass, and forward again. Each symbol comes from the pass with the least error in the 25
+symbols around it. The backward pass reaches the symbols after a fade with taps from
+good signal.
+
+Decisions cannot show the rotation of the constellation. Taps that find the signal
+without pilots can lock a quarter turn or a half turn away: all decisions agree and all
+pilots are wrong. The mean of the last pilots shows this, and the taps turn back.
+
+The chips are on one straight line from the first symbol of the block, at the clock and
+carrier of the block start. The equaliser does not use the moves of the loops in the
+block. A pilot search (±60 ms) moves the line only when the signal is more than 4 chips
+away from the tracker. The LLRs are 2√2·Re y / σ², with σ² the error power around the
+symbol, not less than 0.02. `DECDSSS_NO_DDEQ` turns the equaliser off for a comparison.
+See *The decision-directed equaliser* under Verification.
+
+**I/Q recordings** (`decdsss_dsp::sideband`, `decdsss rx`). An AM transmitter sends the
+same audio on the two sidebands, and each sideband fades independently on HF. `rx`
+reads a two-channel WAV as I/Q (`--iq`, or a name that ends in `_iq`) and decodes it
+four times: upper sideband, lower sideband, both sidebands against the carrier
+(synchronous AM) and the envelope. All frames go to one assembler, as do the frames of
+more recordings on the same command line. A recording without a carrier (within
+±150 Hz, 20 dB above the median of that search) gives the two sideband branches only.
+This is for files: the carrier filter runs forward and backward. The window does not
+have it.
+
 When all the codewords of a block decode, the receiver modulates the block again and
 runs the refinement above on it. Thus the receiver learns the clock and the carrier
 again in each block.
@@ -2935,6 +2977,73 @@ The evidence has these limits:
 - the moderate channel only (not poor or flutter, and not 3 kHz);
 - 16 to 32 trials a point;
 - at −10 dB on `500`, the payload is the limit that stays, not the header.
+
+### The decision-directed equaliser (2026-12-06)
+
+The cause was two off-air I/Q recordings of one AM broadcast transmission on 5850 kHz
+(RNEI/RRR, `3k`, DS2 3/4 depth 4, 112 frames of which 56 rebuild the file), made at the
+same time on two KiwiSDRs. v0.0.11 decoded the file from neither recording.
+
+*Measured* on those recordings, against the transmitted signal (made again from the
+decoded file, which is exact because the transmitter is deterministic):
+
+- The delay profile is a group of paths about 3.6 chips wide that changes all the time.
+  The timing has no slips.
+- A least-squares fit of a fixed channel (55 taps at 12 kHz) to windows of the upper
+  sideband leaves a residual 20.9 dB below the signal for 20 ms windows, 18.4 dB for
+  50 ms and 16.7 dB for 100 ms (medians, the first recording). Thus the channel is
+  steady for a tenth of a second, and a receiver that knows it can equalise it.
+- The pilot-only receiver gave a block SNR near 0 dB on the same signal.
+
+Frames decoded of 112, one branch at a time (`DECDSSS_NO_DDEQ` against the default):
+
+| Recording, branch | Before | With the equaliser |
+|---|---|---|
+| first, upper sideband | 9 | 112 |
+| first, lower sideband | 2 | 112 |
+| first, synchronous AM | 4 | 112 |
+| second, upper sideband | 52 | 112 |
+| second, lower sideband | 27 | 112 |
+| second, synchronous AM | 38 | 112 |
+
+On the blocks where it ran, the equaliser's error power was 10 to 17 dB below the
+symbol (block medians). Without the turn correction it decoded 96 to 112 frames a
+branch: the blocks that stayed lost had an error 6 dB below the symbol, which is clean
+data with all pilots wrong.
+
+The sideband merge alone (before the equaliser) completed the file from the second
+recording (the best block of each of its four branches adds to 78 frames) and not from
+the first (13 frames).
+
+*Measured* on the simulator (`decdsss sweep --profile 3k`, 24 transmissions a point,
+192 frames, frame loss without and with the equaliser):
+
+| Mode, channel | Eb/N0 | Without | With |
+|---|---|---|---|
+| DS2 3/4, poor | 20 dB | 5.21 % | 0.00 % |
+| DS2 3/4, poor | 26 dB | 4.69 % | 0.00 % |
+| DS1 1/2, moderate | 14 dB | 6.25 % | 2.08 % |
+| DS1 1/2, moderate | 20 dB | 6.25 % | 0.00 % |
+| DS1 1/2, moderate | 26 dB | 6.25 % | 0.00 % |
+| DS4 3/4, moderate | 12 dB | 10.42 % | 0.00 % |
+| DS4 3/4, moderate | 18 dB | 7.81 % | 0.00 % |
+| DS2 3/4, AWGN | 4 dB | 0.52 % | 0.00 % |
+
+DS2 3/4 on moderate fading (14, 20 and 26 dB) and on AWGN at 6 and 8 dB lost no frames
+without it and none with it. The equaliser runs only after a failure and a frame has a
+CRC-32, so it cannot lose a frame that the receiver decoded before.
+
+The off-air corpus of 2026-10-19 (27 recordings, `reference/`): no recording decodes
+fewer frames, four decode more, and 13 files are complete (11 before).
+
+Speed: the two 77 s recordings decode in 23 s each, four branches included (release
+build, 16-thread desktop).
+
+Limits, not measured: a linear equaliser of 25 taps cannot remove a null in the band
+(two equal paths); a decision-feedback form was not tried. The equaliser is for DS-PSK
+only, not `dsc` or CSK. The I/Q branches are decoded separately; a joint equaliser on
+the two sidebands was not built (the channel fit above gives it 6 to 7 dB more than one
+sideband).
 
 ### Not yet measured
 

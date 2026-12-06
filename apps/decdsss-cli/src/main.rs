@@ -181,8 +181,16 @@ enum Command {
     },
     /// Receive: decode a WAV recording and save the files in it.
     Rx {
-        /// The recording to decode (omit with --device).
-        input: Option<PathBuf>,
+        /// The recording to decode (omit with --device). Give more than one
+        /// recording of the same transmission, from different receivers, and the
+        /// frames of all of them go to the same files.
+        input: Vec<PathBuf>,
+        /// Read a two-channel WAV as an I/Q recording of an AM or sideband signal:
+        /// each sideband is decoded by itself, then both against the carrier, and
+        /// every frame that any of them decodes is kept. Always on for a
+        /// two-channel file whose name ends in `_iq`, as a KiwiSDR names them.
+        #[arg(long)]
+        iq: bool,
         /// Listen on this input device instead of a file ("default" for the
         /// system default).
         #[arg(long)]
@@ -393,6 +401,7 @@ fn main() -> Result<()> {
         ),
         Command::Rx {
             input,
+            iq,
             device,
             duration,
             kiwi,
@@ -416,7 +425,8 @@ fn main() -> Result<()> {
                 verbose,
             ),
             None => rx(
-                input.as_deref(),
+                &input,
+                iq,
                 device.as_deref(),
                 duration,
                 &profile,
@@ -973,6 +983,10 @@ fn unique(dir: &Path, name: &str) -> PathBuf {
 /// Everything `rx` keeps while it listens, whatever the audio comes from.
 struct RxRun {
     mr: MultiReceiver,
+    bands: Vec<Band>,
+    /// Which recording and branch the audio is from, when there are several: put
+    /// before the band in every line.
+    tag: String,
     rate: f64,
     seen: u64,
     asm: Assembler,
@@ -993,6 +1007,8 @@ impl RxRun {
     fn new(bands: &[Band], rate: f64, out_dir: &Path, verbose: bool) -> RxRun {
         RxRun {
             mr: MultiReceiver::with_bands(bands, rate),
+            bands: bands.to_vec(),
+            tag: String::new(),
             rate,
             seen: 0,
             asm: Assembler::new(),
@@ -1008,11 +1024,20 @@ impl RxRun {
         }
     }
 
+    /// Starts on another recording, or another branch of one: new receivers, the
+    /// clock back at zero, and the frames gathered so far kept.
+    fn restart(&mut self, tag: &str, rate: f64) {
+        self.mr = MultiReceiver::with_bands(&self.bands, rate);
+        self.tag = tag.to_string();
+        self.rate = rate;
+        self.seen = 0;
+    }
+
     fn push(&mut self, chunk: &[f32]) {
         self.seen += chunk.len() as u64;
         let t = self.seen as f64 / self.rate;
         for tagged in self.mr.push(chunk) {
-            let p = tagged.band.label();
+            let p = format!("{}{}", self.tag, tagged.band.label());
             match tagged.event {
                 Event::Acquired(d) => {
                     if self.verbose {
@@ -1194,8 +1219,99 @@ impl RxRun {
     }
 }
 
+/// Whether `path` is to be read as I/Q: asked for, or two channels under a name
+/// that ends in `_iq`.
+fn is_iq(path: &Path, asked: bool) -> Result<bool> {
+    let two = wav::channels(path)? == 2;
+    if asked && !two {
+        bail!("{}: --iq needs a two-channel WAV", path.display());
+    }
+    let named = path
+        .file_stem()
+        .is_some_and(|s| s.to_string_lossy().to_ascii_lowercase().ends_with("_iq"));
+    Ok(two && (asked || named))
+}
+
+/// Decodes recordings one after another into the same files. An I/Q recording
+/// is decoded once for each branch (`decdsss_dsp::sideband`).
+fn rx_files(
+    paths: &[PathBuf],
+    iq: bool,
+    bands: &[Band],
+    out_dir: &Path,
+    verbose: bool,
+) -> Result<()> {
+    use decdsss_dsp::sideband::{self, Branch};
+    let mut run: Option<RxRun> = None;
+    // A tag on every line only when there is more than one pass to tell apart.
+    let many = paths.len() > 1;
+    for (i, path) in paths.iter().enumerate() {
+        let name = if many {
+            format!("{}:", i + 1)
+        } else {
+            String::new()
+        };
+        if many {
+            println!("{}: {}", i + 1, path.display());
+        }
+        if is_iq(path, iq)? {
+            let (pairs, rate) = wav::read_iq(path)?;
+            let rate = f64::from(rate);
+            let samples: Vec<decdsss_dsp::Iq> = pairs
+                .iter()
+                .map(|p| decdsss_dsp::Iq::new(p[0], p[1]))
+                .collect();
+            let carrier = sideband::find_carrier(&samples, rate);
+            match carrier {
+                Some(hz) => println!(
+                    "{name}I/Q recording, carrier at {hz:+.1} Hz: decoding each sideband, then both"
+                ),
+                None => println!("{name}I/Q recording, no carrier: decoding each sideband"),
+            }
+            for branch in Branch::ALL {
+                let Some(audio) = sideband::demodulate(&samples, rate, carrier, branch) else {
+                    continue;
+                };
+                let tag = format!("{name}{} ", branch.label());
+                match run.as_mut() {
+                    Some(r) => r.restart(&tag, rate),
+                    None => {
+                        let mut r = RxRun::new(bands, rate, out_dir, verbose);
+                        r.tag = tag;
+                        run = Some(r);
+                    }
+                }
+                let r = run.as_mut().expect("just made");
+                audio.chunks(8192).for_each(|chunk| r.push(chunk));
+            }
+        } else {
+            let rate = f64::from(wav::sample_rate(path)?);
+            let tag = if many {
+                format!("{name} ")
+            } else {
+                String::new()
+            };
+            match run.as_mut() {
+                Some(r) => r.restart(&tag, rate),
+                None => {
+                    let mut r = RxRun::new(bands, rate, out_dir, verbose);
+                    r.tag = tag;
+                    run = Some(r);
+                }
+            }
+            let r = run.as_mut().expect("just made");
+            wav::stream(path, 8192, |chunk| r.push(chunk))?;
+        }
+    }
+    if let Some(r) = run {
+        r.summary();
+    }
+    Ok(())
+}
+
 fn rx(
-    input: Option<&Path>,
+    input: &[PathBuf],
+    iq: bool,
     device: Option<&str>,
     duration: Option<f64>,
     profile: &str,
@@ -1205,14 +1321,8 @@ fn rx(
     let bands = parse_bands(profile)?;
     std::fs::create_dir_all(out_dir)?;
     match (input, device) {
-        (Some(path), None) => {
-            let rate = f64::from(wav::sample_rate(path)?);
-            let mut run = RxRun::new(&bands, rate, out_dir, verbose);
-            wav::stream(path, 8192, |chunk| run.push(chunk))?;
-            run.summary();
-            Ok(())
-        }
-        (None, Some(dev)) => {
+        (paths, None) if !paths.is_empty() => rx_files(paths, iq, &bands, out_dir, verbose),
+        ([], Some(dev)) => {
             let mut stream = InputStream::open(&InputOptions {
                 device: device_name(dev),
                 channels: Some(1),
