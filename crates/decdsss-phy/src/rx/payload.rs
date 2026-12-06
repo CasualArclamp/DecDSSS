@@ -2797,10 +2797,11 @@ impl PayloadRx {
                 let mut acc = Complex64::new(0.0, 0.0);
                 for (i, &s) in group.iter().enumerate() {
                     let p = c64(pilot_symbol(g * DDEQ_ALIGN_PILOTS + i)).conj();
-                    for c in s * l..(s + 1) * l {
+                    // Rust note: `zip` gives each chip its place `c` in the block.
+                    for (c, &scr) in (s * l..).zip(&wk.scr[s * l..(s + 1) * l]) {
                         let (sn, cs) = (t0.phase + c as f64 * dphi).sin_cos();
                         let r = buf.at(t0.pos + (c as f64 + lag) * t0.step);
-                        acc += c64(r) * Complex64::new(cs, -sn) * c64(wk.scr[c]).conj() * p;
+                        acc += c64(r) * Complex64::new(cs, -sn) * c64(scr).conj() * p;
                     }
                 }
                 total += acc.norm_sqr();
