@@ -188,8 +188,10 @@ pub fn margin_bar(ui: &mut Ui, m: &Margin, width: f32) {
          measured runs lost frames; amber is within 1 dB of that. A fading \
          channel needs more than the AWGN figure.\n\n{about}\n\nEb/N0 is the \
          symbol SNR (the last 1.5 s) less 10·log10 of the information bits a \
-         symbol, pilots counted as air time. CSK measures the main path only, \
-         so with multipath it reads low."
+         symbol, pilots counted as air time. For the DS modes the symbol SNR \
+         is the channel's: the echoes count as signal, from the last block \
+         that decoded. CSK measures the main path only, so with multipath it \
+         reads low."
     ));
 
     let (rect, _) = ui.allocate_exact_size(vec2(width, 16.0), Sense::hover());

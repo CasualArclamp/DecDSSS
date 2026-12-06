@@ -183,6 +183,95 @@ pub fn run_many(base: &Scenario, trials: usize) -> Totals {
 mod tests {
     use super::*;
 
+    /// Prints what the live SNR strip and the block's SNR read against the true
+    /// Es/N0 of a data symbol. `DEBUG_MODES` (comma list), `DEBUG_FADING`.
+    #[test]
+    #[ignore]
+    fn measure_snr_reading() {
+        let modes = std::env::var("DEBUG_MODES")
+            .unwrap_or_else(|_| "ds1-1/2,ds2-3/4,ds4-1/2,ds16-1/2,ds64-1/2,csk64-1/2".into());
+        let fading = std::env::var("DEBUG_FADING")
+            .ok()
+            .and_then(|f| Watterson::from_name(&f));
+        let profile =
+            Profile::from_name(&std::env::var("DEBUG_PROFILE").unwrap_or_else(|_| "2k4".into()))
+                .unwrap();
+        for name in modes.split(',') {
+            let mode = Mode::from_name(name).unwrap();
+            for ebn0 in [2.0f64, 5.0, 8.0, 12.0, 16.0, 20.0, 26.0] {
+                let sc = Scenario {
+                    profile,
+                    mode,
+                    depth: 4,
+                    nblocks: 3,
+                    segments: 1,
+                    ebn0_db: ebn0,
+                    fading,
+                    offset_hz: 1.5,
+                    clock_ppm: 10.0,
+                    slips: None,
+                    seed: 77,
+                };
+                let layout = Layout::new(sc.profile, sc.mode, sc.depth);
+                let n = usize::from(sc.nblocks) * sc.depth;
+                let seg = Segment {
+                    header: Header {
+                        profile: sc.profile,
+                        mode: sc.mode,
+                        depth: sc.depth,
+                        ptype: PayloadType::Test,
+                        call: "VK2ABC".into(),
+                        session: 1,
+                        frame0: 0,
+                        nblocks: sc.nblocks,
+                        total_frames: n as u16,
+                    },
+                    frames: frames(&layout, n),
+                };
+                let chips = segment_chips(&seg).unwrap();
+                let audio = chips_to_audio(&chips, sc.profile, FS, LEVEL, 1.0, 2.0);
+                let ch = Channel {
+                    snr_db: Some(snr_for_ebn0(&layout, sc.ebn0_db)),
+                    offset_hz: sc.offset_hz,
+                    clock_ppm: sc.clock_ppm,
+                    fading: sc.fading,
+                    seed: sc.seed,
+                    ..Channel::clean(f64::from(LEVEL), sc.profile.bandwidth_hz())
+                };
+                let audio = ch.apply(&audio, FS);
+                let mut rx = Receiver::new(sc.profile, FS);
+                let (mut live, mut block, mut ok) = (Vec::new(), Vec::new(), 0);
+                for chunk in audio.chunks(4800) {
+                    for e in rx.push(chunk) {
+                        if let Event::Block { result, .. } = e {
+                            block.push(result.snr_db);
+                            ok += result.frames.iter().flatten().count();
+                        }
+                    }
+                    for c in rx.snapshot(8).channels {
+                        if let Some(&s) = c.live.snr_db.last() {
+                            live.push(f64::from(s));
+                        }
+                    }
+                }
+                let mean = |v: &[f64]| {
+                    10.0 * (v.iter().map(|d| 10f64.powf(d / 10.0)).sum::<f64>()
+                        / v.len().max(1) as f64)
+                        .log10()
+                };
+                // The receiver's own conversion, so the figure is the bar's.
+                let es = ebn0 + 10.0 * mode.info_bits_per_symbol().log10();
+                println!(
+                    "{name:11} Eb/N0 {ebn0:5.1}  Es/N0 {es:5.1}  live {:5.1} ({:+5.1})  block {:5.1} ({:+5.1})  frames {ok}/{n}",
+                    mean(&live),
+                    mean(&live) - es,
+                    mean(&block),
+                    mean(&block) - es,
+                );
+            }
+        }
+    }
+
     /// Hunts a seed that loses frames at high SNR and prints its blocks.
     #[test]
     #[ignore]
