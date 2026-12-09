@@ -124,8 +124,18 @@ decdsss tx RNEI-demo.html --with RNEI-demo-1.jpg --with RNEI-demo-2.jpg --repeat
 
 ## The `.rnei` file: one file that sets up the transmit side
 
-`decdsss pack` makes a `.rnei` file from a page, its pictures and the transmit
-settings. The person who makes the radiogram does this one time. The person at the
+**RNEI maker** (`rnei-maker`) is a small program of its own that makes a `.rnei` file
+from a page, its pictures and the transmit settings. It does not transmit.
+
+- *Choose…* takes the page. You can also drop the page on the window.
+- The program adds the pictures that the page names, if they are beside the page.
+  *Add…* adds more files. The buttons beside a file move it earlier or remove it.
+- The settings start at those for RNEI.
+- A bar shows each file in each pass, as wide as its time on the air.
+- *Save .rnei…* writes the file. The program can also open a `.rnei` file to change it.
+- A file whose name does not start with `RNEI`, `RCAR` or `SWRG` shows *no statistics*.
+
+`decdsss pack` does the same work on the command line. The person who makes the radiogram does this one time. The person at the
 transmitter loads the file and sends it.
 
 ```

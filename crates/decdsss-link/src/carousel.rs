@@ -133,6 +133,47 @@ pub fn carousel_timeline(spec: &SendSpec, packed_lens: &[usize]) -> Result<Timel
     })
 }
 
+/// Seconds that one pass of one file takes in a carousel: its segments with
+/// their preambles and headers, for a container of `packed_len` bytes. The end
+/// mark of the transmission is not in it.
+pub fn pass_seconds(spec: &SendSpec, packed_len: usize) -> Result<f64, String> {
+    let t = timeline(
+        &SendSpec {
+            passes: 1,
+            ..spec.clone()
+        },
+        packed_len,
+    )?;
+    let per_segment = ((spec.resync_s / t.block_s).floor() as usize).clamp(1, 4095);
+    let blocks = t.per_pass.div_ceil(t.depth);
+    Ok(blocks as f64 * t.block_s + blocks.div_ceil(per_segment) as f64 * t.lead_s)
+}
+
+/// The files beside `page` that the page names, in the order it names them: its
+/// pictures. The statistics files that a receiver wrote there (`.js`) are left
+/// out.
+pub fn pictures_of(page: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let folder = page
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let name = page
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let text = std::fs::read(page)?;
+    let beside: Vec<String> = std::fs::read_dir(folder)?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    Ok(named_in_page(&name, &text, &beside)
+        .into_iter()
+        .filter(|n| !n.to_ascii_lowercase().ends_with(".js"))
+        .map(|n| folder.join(n))
+        .collect())
+}
+
 /// The first line of a `.rnei` file.
 const MAGIC: &str = "DECDSSS-RNEI 1";
 
@@ -395,6 +436,9 @@ mod tests {
             assert_eq!(t.segments, blocks);
             let made = Timeline::of_segments(&c.segments).unwrap();
             assert!((t.seconds() - made.seconds()).abs() < 1e-9);
+            // The parts of the timeline bar add up to the whole.
+            let parts: f64 = lens.iter().map(|&n| pass_seconds(&sp, n).unwrap()).sum();
+            assert!((parts * passes as f64 + t.eot_s - t.seconds()).abs() < 1e-6);
         }
     }
 

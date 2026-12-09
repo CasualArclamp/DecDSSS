@@ -1052,25 +1052,12 @@ fn pack(
     resync: f64,
     wfid: bool,
 ) -> Result<()> {
-    use decdsss_link::carousel::{Bundle, carousel_timeline, named_in_page, pack as pack_file};
+    use decdsss_link::carousel::{Bundle, carousel_timeline, pack as pack_file, pictures_of};
     let mut files = vec![read_named(page)?];
-    let folder = page
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
     // The pictures the page names, if they are beside it.
     if scan {
-        let beside: Vec<String> = std::fs::read_dir(folder)
-            .with_context(|| format!("cannot read {}", folder.display()))?
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        for name in named_in_page(&files[0].0, &files[0].1, &beside) {
-            // Not the statistics files that a receiver wrote there.
-            if !name.to_ascii_lowercase().ends_with(".js") {
-                files.push(read_named(&folder.join(&name))?);
-            }
+        for path in pictures_of(page).with_context(|| format!("cannot read {}", page.display()))? {
+            files.push(read_named(&path)?);
         }
     }
     for path in more {

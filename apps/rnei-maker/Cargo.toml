@@ -1,0 +1,29 @@
+# made by CasualArclamp
+[package]
+name = "rnei-maker"
+description = "Makes .rnei files for DecDSSS: a radiogram page, its pictures and the transmit settings in one file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rnei-maker"
+path = "src/main.rs"
+
+[dependencies]
+decdsss-core = { path = "../../crates/decdsss-core" }
+decdsss-link = { path = "../../crates/decdsss-link" }
+decdsss-phy = { path = "../../crates/decdsss-phy" }
+# The same window toolkit and renderer as decdsss-gui (see its Cargo.toml).
+eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+rfd = "0.17.2"
+# PNG output for --screenshot (documentation and smoke tests).
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = "0.30.13"
+
+[build-dependencies]
+winresource = "0.1.34"

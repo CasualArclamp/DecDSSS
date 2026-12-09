@@ -2671,6 +2671,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rnei-maker"
+version = "0.0.13"
+dependencies = [
+ "decdsss-core",
+ "decdsss-link",
+ "decdsss-phy",
+ "eframe",
+ "image",
+ "rfd",
+ "winit",
+ "winresource",
+]
+
+[[package]]
 name = "rtrb"
 version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
