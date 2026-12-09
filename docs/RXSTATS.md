@@ -185,7 +185,12 @@ author can copy. It has three demo pictures.
 - The page also works with EasyDRF, which gives `data00` only.
 - `PICS` at the top of the script is the list of the pictures.
 
-`decdsss rx` prints the same list of all files when it stops.
+`decdsss rx` prints the same list of all files when it stops. The GUI shows it as
+the *Report* table below the received files, and updates it while the station sends.
+
+[radiogram/RNEI-anim.html](radiogram/RNEI-anim.html) is a second test page: CSS and
+JavaScript animations in one file of 8 kB (3 kB on the air, measured). It needs no
+pictures. It shows the reception numbers in a bar at the bottom.
 
 *Measured* (2026-12-09): the page and three pictures (39 kB), two passes on `4k` DS2 ¾,
 through noise with a slow fade from +4.8 to −0.4 dB in-band SNR. All four files were

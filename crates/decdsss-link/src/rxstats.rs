@@ -334,6 +334,28 @@ fn js_string(s: &str) -> String {
     out
 }
 
+/// How well one file was received: a row of the report of all files.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReportRow {
+    /// The name of the file on disk.
+    pub name: String,
+    pub call: String,
+    /// The file is complete and saved.
+    pub saved: bool,
+    /// The station sent its end mark.
+    pub ended: bool,
+    /// Frames that decoded, frames that did not, and frames the erasure code
+    /// made again.
+    pub good: usize,
+    pub lost: usize,
+    pub rebuilt: usize,
+    /// In-band SNR, mean and maximum, dB.
+    pub snr_db: f64,
+    pub snr_max_db: f64,
+    /// Mean Eb/N0 above what the mode needs, dB.
+    pub margin_db: f64,
+}
+
 /// The statistics of every transmission a receiver has heard.
 pub struct StatsBook {
     rx: String,
@@ -504,9 +526,9 @@ impl StatsBook {
         }
     }
 
-    /// One line for each transmission that has a file name, oldest first: how well
+    /// One row for each transmission that has a file name, oldest first: how well
     /// the broadcast was received, for a list at the end.
-    pub fn report(&self) -> Vec<String> {
+    pub fn rows(&self) -> Vec<ReportRow> {
         let mut all: Vec<&Session> = self
             .sessions
             .values()
@@ -514,18 +536,36 @@ impl StatsBook {
             .collect();
         all.sort_by(|a, b| a.first_t.total_cmp(&b.first_t));
         all.iter()
-            .map(|s| {
-                let ebn0 = s.es_mean_db() + s.ebn0_from_es_db;
+            .map(|s| ReportRow {
+                name: s.disk_name.clone().unwrap_or_default(),
+                call: s.call.clone(),
+                saved: s.saved,
+                ended: s.ended,
+                good: s.good(),
+                lost: s.lost(),
+                rebuilt: s.rebuilt(),
+                snr_db: s.es_mean_db() + s.snr_from_es_db,
+                snr_max_db: s.es_max_db + s.snr_from_es_db,
+                margin_db: s.es_mean_db() + s.ebn0_from_es_db - s.needs_db.0,
+            })
+            .collect()
+    }
+
+    /// [`StatsBook::rows`] as lines of text.
+    pub fn report(&self) -> Vec<String> {
+        self.rows()
+            .iter()
+            .map(|r| {
                 format!(
                     "{:<28} {:<12} {:>4} good {:>4} lost {:>3} made again, SNR {:>5.1} dB (max {:.1}), margin {:+.1} dB",
-                    s.disk_name.as_deref().unwrap_or(""),
-                    if s.saved { "saved" } else { "not complete" },
-                    s.good(),
-                    s.lost(),
-                    s.rebuilt(),
-                    s.es_mean_db() + s.snr_from_es_db,
-                    s.es_max_db + s.snr_from_es_db,
-                    ebn0 - s.needs_db.0,
+                    r.name,
+                    if r.saved { "saved" } else { "not complete" },
+                    r.good,
+                    r.lost,
+                    r.rebuilt,
+                    r.snr_db,
+                    r.snr_max_db,
+                    r.margin_db,
                 )
             })
             .collect()
