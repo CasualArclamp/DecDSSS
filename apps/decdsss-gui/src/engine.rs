@@ -965,9 +965,10 @@ fn handle_event(
                 && let Some(name) = r.asm.name(&header.call, header.session)
                 && let Some(prog) = r.asm.progress(&header.call, header.session)
             {
-                let path = unique(&r.out_dir, &clean_name(&name));
+                // The name on disk is not sure until the file is whole (`place`).
+                // The plain name is right for a file sent again.
                 r.stats
-                    .named(&header.call, header.session, &file_name(&path), prog.need);
+                    .named(&header.call, header.session, &clean_name(&name), prog.need);
             }
             if let Some(codec) = decdsss_link::voice::codec_of(header.ptype) {
                 if header.total_frames == 0 {
@@ -1018,7 +1019,7 @@ fn handle_event(
         }
         Event::SegmentEnd { .. } => {}
         Event::EndOfTransmission { header, ratio, .. } => {
-            r.stats.ended(&header.call, header.session);
+            r.stats.ended(&header.call);
             log(
                 shared,
                 format!(
@@ -1211,8 +1212,19 @@ fn push_message(shared: &Arc<Mutex<Shared>>, r: &Run, m: Message) {
     g.version += 1;
 }
 
+/// Where a received file goes: under its own name if that is free, or if the file
+/// there has the same bytes (a carousel sends a file again, and a page finds its
+/// pictures by name). If not, under the next free name (`NAME-1.ext`).
+fn place(dir: &Path, name: &str, data: &[u8]) -> PathBuf {
+    let plain = dir.join(name);
+    match std::fs::read(&plain) {
+        Ok(old) if old == data => plain,
+        _ => unique(dir, name),
+    }
+}
+
 fn save(shared: &Arc<Mutex<Shared>>, r: &mut Run, t: f64, f: ReceivedFile) {
-    let path = unique(&r.out_dir, &clean_name(&f.name));
+    let path = place(&r.out_dir, &clean_name(&f.name), &f.data);
     match std::fs::write(&path, &f.data) {
         Ok(()) => {
             let need = r.asm.progress(&f.call, f.session).map_or(0, |p| p.need);

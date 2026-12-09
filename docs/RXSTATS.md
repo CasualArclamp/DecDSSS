@@ -26,7 +26,9 @@ The rule is that of EasyDRF. The name of the file must start with `RNEI`, `RCAR`
 
 - For `RNEI` and `RCAR`, the name of the statistics file is the name on disk with `.js`
   in place of the extension. A page loads the file that has its own name.
-- If a file of that name is there already, DecDSSS saves the new file as `NAME-1.html`.
+- If a file of that name is there already and has the same bytes, DecDSSS keeps the
+  name. A carousel sends a file again, and a page finds its pictures by name.
+- If the file there has different bytes, DecDSSS saves the new file as `NAME-1.html`.
   The statistics then go to `NAME-1.js`.
 - For `SWRG`, the two digits after the last `-` are the object number (0 to 29).
 - A last `.lz` in the name is ignored.
@@ -35,7 +37,8 @@ The rule is that of EasyDRF. The name of the file must start with `RNEI`, `RCAR`
 
 - The receiver knows the name when the first data frame of the file decodes.
 - From then on, the receiver writes the file again after each block.
-- The receiver continues after the page is saved, until the station stops. A page that
+- The receiver continues after the page is saved, until the station stops. The end
+  mark of the station ends all its files (`time.ended`). A page that
   loads the file each second thus shows live numbers.
 - A page that did not arrive complete also has a statistics file (`ok:0`).
 - The receiver writes a temporary file and renames it. Thus a page never reads half of
@@ -101,5 +104,44 @@ hist:{t:[...],snr:[...],carrier:[...],paths:[...],good:[...],lost:[...],src:[...
 | `hist` | one entry for each block: time, in-band SNR, carrier, paths, good and lost frames, and the index into `sources` |
 
 A frame that decoded from one source stays good when a different source loses it.
+
+A short last block of a pass has fill frames. They are not counted.
+
+## A page with pictures: the carousel
+
+A station can send a page and then its pictures:
+
+```
+decdsss tx RNEI-demo.html --with RNEI-demo-1.jpg --with RNEI-demo-2.jpg --repeat 2 --call RNEI --profile rnei --mode ds2-3/4 -o show.wav
+```
+
+- Each file is a transmission of its own, with the next session number.
+- With `--repeat N`, pass 1 of all files goes first, then pass 2 of all files. Each
+  later pass has new coded frames. Thus a listener who lost a part of a file gets
+  the missing frames in the next round.
+- A file goes as it is. The name and the bytes do not change.
+- Each picture whose name starts with `RNEI` gets its own statistics file.
+
+## The example page
+
+[radiogram/RNEI-demo.html](radiogram/RNEI-demo.html) is a page that Daz or a different
+author can copy. It has three demo pictures.
+
+- A bar at the bottom shows one tile for each picture. A tile shows the percentage
+  while the picture arrives, and the picture when it is saved.
+- A click on a tile shows the picture in the page, with its numbers and frame map.
+- The *Report* tile lists the numbers of all files. The report opens by itself when
+  the station stops.
+- The page loads `NAME.js` of each file in turn, four files a second. Each file sets
+  the same two objects, so the page loads one file at a time.
+- The page also works with EasyDRF, which gives `data00` only.
+- `PICS` at the top of the script is the list of the pictures.
+
+`decdsss rx` prints the same list of all files when it stops.
+
+*Measured* (2026-12-09): the page and three pictures (39 kB), two passes on `4k` DS2 ¾,
+through noise with a slow fade from +4.8 to −0.4 dB in-band SNR. All four files were
+saved with 77 % of the frames good. The page in a browser showed the pictures, the
+frame maps and the report.
 
 All text from the air (callsign, file name) is escaped in the file.

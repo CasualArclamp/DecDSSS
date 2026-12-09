@@ -251,6 +251,12 @@ pub(crate) struct Frames<'a> {
 /// Cuts frames into segments of whole blocks, a segment lasting about
 /// `resync_s` seconds.
 pub(crate) fn cut_segments(p: &Frames, frames: &[Vec<u8>]) -> Vec<Segment> {
+    cut_part(p, frames, 0, frames.len())
+}
+
+/// As [`cut_segments`], for a part of a transmission: `frames` are numbered from
+/// `first`, and the transmission has `total` frames in all.
+fn cut_part(p: &Frames, frames: &[Vec<u8>], first: usize, total: usize) -> Vec<Segment> {
     let layout = Layout::new(p.profile, p.mode, p.depth);
     let block_frames = p.depth;
     let blocks_total = frames.len().div_ceil(block_frames);
@@ -271,9 +277,9 @@ pub(crate) fn cut_segments(p: &Frames, frames: &[Vec<u8>]) -> Vec<Segment> {
                 // Cut to what this mode and type's header holds: 6 bits as it comes,
                 // 5 for a wide payload type, 4 for bi-orthogonal CSK.
                 session: p.ptype.fit_session(p.mode.family, p.session),
-                frame0: from as u16,
+                frame0: (first + from) as u16,
                 nblocks: n as u16,
-                total_frames: frames.len() as u16,
+                total_frames: total as u16,
             },
             frames: frames[from..to].to_vec(),
         });
@@ -331,9 +337,79 @@ pub fn plan(spec: &SendSpec, stream: &[u8]) -> Result<Plan, String> {
     })
 }
 
+/// The segments of [`plan`], one list for each pass. A carousel of several files
+/// sends pass 1 of every file, then pass 2 of every file, and so on. Each pass
+/// starts with its own preamble and header. The frame numbers and the count in
+/// the headers are those of the whole transmission, so a receiver puts the passes
+/// together as it does for [`plan`].
+pub fn plan_passes(spec: &SendSpec, stream: &[u8]) -> Result<(Plan, Vec<Vec<Segment>>), String> {
+    let whole = plan(spec, stream)?;
+    let sh = shape(spec, stream.len())?;
+    let frames: Vec<Vec<u8>> = whole
+        .segments
+        .iter()
+        .flat_map(|s| s.frames.iter().cloned())
+        .collect();
+    let head = Frames {
+        profile: spec.profile,
+        mode: spec.mode,
+        depth: spec.depth,
+        ptype: spec.ptype,
+        call: &spec.call,
+        session: spec.session,
+        resync_s: spec.resync_s,
+    };
+    // `chunks` gives the passes: every pass has `per_pass` frames.
+    let passes = frames
+        .chunks(sh.per_pass)
+        .enumerate()
+        .map(|(i, part)| cut_part(&head, part, i * sh.per_pass, sh.total))
+        .collect();
+    Ok((whole, passes))
+}
+
 /// The segments of [`plan`].
 pub fn segments(spec: &SendSpec, stream: &[u8]) -> Result<Vec<Segment>, String> {
     plan(spec, stream).map(|p| p.segments)
+}
+
+#[cfg(test)]
+mod pass_tests {
+    use super::*;
+
+    #[test]
+    fn passes_have_the_frames_of_the_whole_plan() {
+        let spec = SendSpec {
+            profile: Profile::W2400,
+            mode: Mode::from_name("ds4-1/2").unwrap(),
+            depth: 4,
+            call: "VK2ABC".into(),
+            session: 5,
+            ptype: PayloadType::File,
+            resync_s: 20.0,
+            parity: 0.25,
+            passes: 3,
+        };
+        let stream: Vec<u8> = (0..3000u32).map(|i| (i * 31) as u8).collect();
+        let (whole, passes) = plan_passes(&spec, &stream).unwrap();
+        assert_eq!(passes.len(), 3);
+        let all: Vec<&Vec<u8>> = whole.segments.iter().flat_map(|s| &s.frames).collect();
+        let by_pass: Vec<&Vec<u8>> = passes.iter().flatten().flat_map(|s| &s.frames).collect();
+        assert_eq!(all, by_pass);
+        let per_pass = whole.frames() / 3;
+        for (i, pass) in passes.iter().enumerate() {
+            assert_eq!(usize::from(pass[0].header.frame0), i * per_pass);
+            let mut next = i * per_pass;
+            for s in pass {
+                assert_eq!(usize::from(s.header.frame0), next);
+                assert_eq!(usize::from(s.header.total_frames), whole.frames());
+                // Whole blocks in the header, also where the last one is not full.
+                assert_eq!(usize::from(s.header.nblocks), s.frames.len().div_ceil(4));
+                next += s.frames.len();
+            }
+            assert_eq!(next, (i + 1) * per_pass);
+        }
+    }
 }
 
 #[cfg(test)]

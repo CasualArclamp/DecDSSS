@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang=en>
+<meta charset=utf-8>
+<title>RNEI demo radiogram</title>
+<!-- made by CasualArclamp. Example page for docs/RXSTATS.md: layout C.
+     The page shows live reception statistics and the pictures of a carousel.
+     It works with DecDSSS (data00 and decdsss00) and with EasyDRF (data00 only).
+     The idea of a statistics file that the page loads is from EasyDRF by Daz Man. -->
+<style>
+html,body{margin:0;height:100%;background:#000;color:#bbb;font:14px Verdana,Tahoma,Arial,sans-serif}
+#main{position:absolute;left:0;right:0;top:0;bottom:74px;display:flex;align-items:center;justify-content:center;text-align:center}
+#main img{max-width:100%;max-height:100%}
+#bar{position:absolute;left:0;right:0;bottom:0;height:74px;box-sizing:border-box;border-top:1px solid #333;background:#111;padding:8px;display:flex;gap:8px;align-items:center}
+.th{width:80px;height:56px;border:1px solid #444;border-radius:4px;background:#1a1a1a center/cover no-repeat;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:12px;cursor:pointer;flex:none}
+.th.on{border-color:#3cf}
+.pb{width:60px;height:4px;background:#333}.pb b{display:block;height:4px;background:#2c9}
+#st{flex:1;min-width:0;font-size:12px;line-height:1.5}
+#st div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#map{display:block;width:100%;height:10px;margin-top:3px;image-rendering:pixelated}
+h1{font-weight:normal;color:#fff}
+#rep{border-collapse:collapse;font-size:13px}
+#rep td,#rep th{padding:3px 10px;text-align:right;border-bottom:1px solid #333}
+#rep td:first-child,#rep th:first-child{text-align:left}
+#rep th{color:#fff;font-weight:normal}
+.ok{color:#2c9}.no{color:#e44}
+</style>
+<div id=main><div id=text>
+<h1>RNEI demo radiogram</h1>
+<p>Put the playlist here. The pictures arrive after this page.</p>
+<p>Select a picture in the bar below. "Report" lists the numbers of all files.</p>
+</div><table id=rep style="display:none"></table></div>
+<div id=bar><div id=st><div id=l1>No statistics file. The receiver did not write one.</div><div id=l2></div><canvas id=map height=1></canvas></div></div>
+<script>
+// The pictures of the carousel, in the order of the bar. Each name starts with RNEI,
+// so that the receiver writes NAME.js for it.
+var PICS = ["RNEI-demo-1.jpg", "RNEI-demo-2.jpg", "RNEI-demo-3.jpg"];
+
+var page = location.pathname.split("/").pop() || "RNEI-demo.html";
+// Item 0 is this page. Each item has the EasyDRF object (d) and the DecDSSS object (x).
+var items = [page].concat(PICS).map(function (n) { return {name: n, d: null, x: null, shown: false}; });
+// sel: 0 is the text, 1 and up a picture, -1 the report of all files.
+var bar = document.getElementById("bar"), sel = 0, turn = 0, ticks = 0, auto = true;
+
+function stem(n) { return n.replace(/\.lz$/i, "").replace(/\.[^.]*$/, ""); }
+function el(tag, cls) { var e = document.createElement(tag); e.className = cls || ""; return e; }
+
+// One thumbnail for each picture, before the statistics.
+items.slice(1).forEach(function (it, i) {
+  it.th = el("div", "th");
+  it.th.onclick = function () { auto = false; sel = sel == i + 1 ? 0 : i + 1; draw(); };
+  bar.insertBefore(it.th, document.getElementById("st"));
+});
+// The last tile opens the report: one line of numbers for each file.
+var rt = el("div", "th");
+rt.textContent = "Report";
+rt.onclick = function () { auto = false; sel = sel == -1 ? 0 : -1; draw(); };
+bar.insertBefore(rt, document.getElementById("st"));
+
+// Loads NAME.js of one item. The file sets data00 and decdsss00, so only one file
+// loads at a time, and its values are copied when it is in.
+function load() {
+  var it = items[turn], s = document.createElement("script");
+  window.data00 = window.decdsss00 = undefined;
+  s.src = stem(it.name) + ".js?v=" + Date.now();
+  s.onload = function () {
+    if (window.data00) { it.d = window.data00; it.x = window.decdsss00 || null; }
+    next(s);
+  };
+  s.onerror = function () { next(s); };
+  document.body.appendChild(s);
+}
+function next(s) {
+  s.remove();
+  draw();
+  turn = (turn + 1) % items.length;
+  // Stop after 20 minutes, or when the station stopped and nothing is in progress.
+  var busy = items.some(function (it) { return !it.x || !it.x.time.ended; });
+  if (++ticks < 4800 && (busy || ticks < items.length * 2)) setTimeout(load, 250);
+  // At the end of the broadcast the report comes by itself, if the listener
+  // selected nothing.
+  else if (auto && items[0].d) { sel = -1; draw(); }
+}
+
+function report() {
+  var t = document.getElementById("rep"), sum = {gs: 0, ts: 0, snr: 0, n: 0, ok: 0};
+  t.textContent = "";
+  function row(cells, tag) {
+    var r = t.insertRow();
+    cells.forEach(function (c) {
+      var td = r.appendChild(document.createElement(tag || "td"));
+      td.textContent = c;
+      if (c == "saved") td.className = "ok";
+      if (c == "not complete" || c == "not received") td.className = "no";
+    });
+  }
+  row(["File", "State", "Rx", "Good", "Lost", "Made again", "SNR", "Max", "Margin"], "th");
+  items.forEach(function (it) {
+    var d = it.d, x = it.x;
+    if (!d) { row([it.name, "not received", "", "", "", "", "", "", ""]); return; }
+    sum.gs += d.gs; sum.ts += d.ts; sum.snr += d.SNRav; sum.n++; sum.ok += d.ok;
+    row([it.name, d.ok ? "saved" : "not complete", pct(it) + "%", d.gs, x ? x.frames.lost : d.ts - d.gs,
+      x ? x.frames.rebuilt : "", d.SNRav.toFixed(1) + " dB", d.SNRmax.toFixed(1) + " dB", x ? db(x.snr.margin) : ""]);
+  });
+  row(["All files", sum.ok + " of " + items.length + " saved", sum.ts ? Math.round(100 * sum.gs / sum.ts) + "% of frames" : "",
+    sum.gs, sum.ts - sum.gs, "", sum.n ? (sum.snr / sum.n).toFixed(1) + " dB" : "", "", ""]);
+}
+
+function pct(it) {
+  if (!it.d) return 0;
+  if (it.d.ok) return 100;
+  var have = it.x ? it.x.frames.good : it.d.gs, need = it.x && it.x.frames.need ? it.x.frames.need : it.d.ts;
+  return need ? Math.min(99, Math.round(100 * have / need)) : 0;
+}
+function db(v, unit) { var t = v.toFixed(1); return (v > 0 && t != "0.0" ? "+" : "") + (t == "-0.0" ? "0.0" : t) + " " + (unit || "dB"); }
+
+function draw() {
+  // The thumbnails: the picture when it is saved, a percentage before that.
+  items.slice(1).forEach(function (it, i) {
+    it.th.className = "th" + (sel == i + 1 ? " on" : "");
+    if (it.d && it.d.ok) {
+      if (!it.shown) { it.shown = true; it.th.textContent = ""; it.th.style.backgroundImage = "url('" + encodeURI(it.name) + "')"; }
+    } else {
+      it.th.textContent = it.d ? pct(it) + "%" : "wait";
+      var pb = el("div", "pb"), b = el("b");
+      b.style.width = pct(it) + "%"; pb.appendChild(b); it.th.appendChild(pb);
+    }
+  });
+  // The middle of the page: the text, or the selected picture.
+  var main = document.getElementById("main"), cur = items[Math.max(sel, 0)], img = main.querySelector("img");
+  rt.className = "th" + (sel == -1 ? " on" : "");
+  document.getElementById("rep").style.display = sel == -1 ? "" : "none";
+  if (sel == -1) report();
+  document.getElementById("text").style.display = sel == -1 || (sel && cur.shown) ? "none" : "";
+  if (sel > 0 && cur.shown) {
+    if (!img) { img = el("img"); main.appendChild(img); }
+    if (img.alt != cur.name) { img.alt = cur.name; img.src = encodeURI(cur.name); }
+  } else if (img) img.remove();
+  // The numbers of the selected item (the page itself if no picture is selected).
+  var d = cur.d, x = cur.x, l1 = document.getElementById("l1"), l2 = document.getElementById("l2");
+  if (!d) { l2.textContent = ""; return; }
+  var got = items.filter(function (it, i) { return i && it.d && it.d.ok; }).length;
+  l1.textContent = cur.name + " · Rx " + pct(cur) + "% · good " + d.gs + " · lost " +
+    (x ? x.frames.lost : d.ts - d.gs) + " · SNR " + d.SNRav.toFixed(1) + " dB · max " + d.SNRmax.toFixed(1) + " dB" +
+    (x ? " · margin " + db(x.snr.margin) : "");
+  l2.textContent = (x ? x.call + " · " + x.mode + " · " + x.band + " · carrier " + db(x.carrier.av, "Hz") +
+    " · " + x.paths.max + (x.paths.max == 1 ? " path" : " paths") + " · " + x.rx + " · " : "") +
+    "pictures " + got + " of " + PICS.length;
+  // The frame map: one column for each frame.
+  var c = document.getElementById("map"), map = x ? x.frames.map : "";
+  c.style.visibility = map ? "" : "hidden";
+  if (map) {
+    c.width = map.length;
+    var g = c.getContext("2d"), col = {g: "#2c9", x: "#e44", r: "#ea2", ".": "#333"};
+    for (var i = 0; i < map.length; i++) { g.fillStyle = col[map[i]] || "#333"; g.fillRect(i, 0, 1, 1); }
+  }
+}
+draw();
+load();
+</script>
+</html>

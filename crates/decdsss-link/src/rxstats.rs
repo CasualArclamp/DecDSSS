@@ -388,19 +388,49 @@ impl StatsBook {
             }
         });
         s.total = s.total.max(usize::from(header.total_frames));
-        let end = r.first_frame + r.frames.len();
-        if s.frames.len() < end {
-            s.frames.resize(end, Frame::Waiting);
-        }
-        for (i, f) in r.frames.iter().enumerate() {
-            let slot = &mut s.frames[r.first_frame + i];
+        // The frames of a file carry their own number and the count of data frames
+        // (`send::frame`). A short last block of a pass is filled with zero frames,
+        // which have a count of 0: they are not frames of the file. Speech frames
+        // have no number, so their place in the block gives it.
+        let numbered = crate::voice::codec_of(header.ptype).is_none();
+        let limit = if s.total > 0 { s.total } else { usize::MAX };
+        let mark = |frames: &mut Vec<Frame>, n: usize, state: Frame| {
+            if n >= limit {
+                return;
+            }
+            if frames.len() <= n {
+                frames.resize(n + 1, Frame::Waiting);
+            }
             // A frame that one branch or one recording decoded stays good.
-            if f.is_some() {
-                *slot = Frame::Good;
-            } else if *slot == Frame::Waiting {
-                *slot = Frame::Lost;
+            if state == Frame::Good || frames[n] == Frame::Waiting {
+                frames[n] = state;
+            }
+        };
+        let (mut good, mut lost) = (0, 0);
+        for (i, f) in r.frames.iter().enumerate() {
+            match f {
+                Some(data) if numbered => {
+                    if data.len() >= crate::send::FRAME_META
+                        && u16::from_le_bytes([data[2], data[3]]) != 0
+                    {
+                        let n = usize::from(u16::from_le_bytes([data[0], data[1]]));
+                        mark(&mut s.frames, n, Frame::Good);
+                        good += 1;
+                    }
+                }
+                Some(_) => {
+                    mark(&mut s.frames, r.first_frame + i, Frame::Good);
+                    good += 1;
+                }
+                None => {
+                    if r.first_frame + i < limit {
+                        mark(&mut s.frames, r.first_frame + i, Frame::Lost);
+                        lost += 1;
+                    }
+                }
             }
         }
+        let end = (r.first_frame + r.frames.len()).min(limit);
         s.pos = end;
         s.last_t = t;
         s.ended = false;
@@ -411,7 +441,6 @@ impl StatsBook {
                 s.sources.len() - 1
             }
         };
-        let good = r.frames.iter().filter(|f| f.is_some()).count();
         s.blocks += 1;
         s.es_sum_db += r.snr_db;
         s.es_max_db = s.es_max_db.max(r.snr_db);
@@ -426,7 +455,7 @@ impl StatsBook {
             carrier_hz: r.freq_hz,
             paths: r.fingers.len(),
             good,
-            lost: r.frames.len() - good,
+            lost,
         });
         self.dirty.insert(key);
     }
@@ -464,13 +493,42 @@ impl StatsBook {
         }
     }
 
-    /// The station sent its postamble.
-    pub fn ended(&mut self, call: &str, session: u8) {
-        let key = (call.to_string(), session);
-        if let Some(s) = self.sessions.get_mut(&key) {
-            s.ended = true;
-            self.dirty.insert(key);
+    /// The station sent its postamble: every transmission of that callsign is over
+    /// (a carousel has several, and one postamble after the last).
+    pub fn ended(&mut self, call: &str) {
+        for (key, s) in &mut self.sessions {
+            if s.call == call && !s.ended {
+                s.ended = true;
+                self.dirty.insert(key.clone());
+            }
         }
+    }
+
+    /// One line for each transmission that has a file name, oldest first: how well
+    /// the broadcast was received, for a list at the end.
+    pub fn report(&self) -> Vec<String> {
+        let mut all: Vec<&Session> = self
+            .sessions
+            .values()
+            .filter(|s| s.disk_name.is_some())
+            .collect();
+        all.sort_by(|a, b| a.first_t.total_cmp(&b.first_t));
+        all.iter()
+            .map(|s| {
+                let ebn0 = s.es_mean_db() + s.ebn0_from_es_db;
+                format!(
+                    "{:<28} {:<12} {:>4} good {:>4} lost {:>3} made again, SNR {:>5.1} dB (max {:.1}), margin {:+.1} dB",
+                    s.disk_name.as_deref().unwrap_or(""),
+                    if s.saved { "saved" } else { "not complete" },
+                    s.good(),
+                    s.lost(),
+                    s.rebuilt(),
+                    s.es_mean_db() + s.snr_from_es_db,
+                    s.es_max_db + s.snr_from_es_db,
+                    ebn0 - s.needs_db.0,
+                )
+            })
+            .collect()
     }
 
     /// The files to write again: name and text of each JavaScript file that has a
@@ -555,7 +613,18 @@ mod tests {
         BlockResult {
             index: first / 4,
             first_frame: first,
-            frames: ok.iter().map(|&g| g.then(|| vec![0u8; 8])).collect(),
+            // Each frame has its number and a count of 6 data frames in front.
+            frames: ok
+                .iter()
+                .enumerate()
+                .map(|(i, &g)| {
+                    g.then(|| {
+                        let mut f = ((first + i) as u16).to_le_bytes().to_vec();
+                        f.extend_from_slice(&[6, 0, 1, 2, 3, 4]);
+                        f
+                    })
+                })
+                .collect(),
             iterations: vec![1; 4],
             fingers: Vec::new(),
             freq_hz: 1.5,
@@ -623,7 +692,7 @@ mod tests {
         // The second block, then the file: the lost data frame was made again.
         book.block(7.0, "", "4 kHz RNEI", &h, &block(4, [true; 4], 24.0));
         book.saved("RNEI", 19, "RNEI31.html", 3000, 6);
-        book.ended("RNEI", 19);
+        book.ended("RNEI");
         let text = &book.take_dirty(0)[0].1;
         assert!(text.contains("data00={ok:1,"));
         assert!(text.contains("ts:8,gs:7,ps:8}"));
@@ -657,6 +726,28 @@ mod tests {
         assert!(text.contains("map:\"gggx\""));
         assert!(text.contains("sources:[\"usb\",\"lsb\"]"));
         assert!(text.contains("src:[0,1]"));
+    }
+
+    #[test]
+    fn the_fill_of_a_short_block_is_not_a_frame() {
+        let mut book = StatsBook::new("x");
+        // A pass of 6 frames at depth 4: the second block has two zero frames.
+        let h = header(4, 12);
+        book.block(1.0, "", "3 kHz", &h, &block(0, [true; 4], 9.0));
+        let mut short = block(4, [true, true, false, false], 9.0);
+        short.frames[2] = Some(vec![0u8; 8]);
+        short.frames[3] = Some(vec![0u8; 8]);
+        book.block(2.0, "", "3 kHz", &h, &short);
+        book.named("RNEI", 4, "RNEI01.html", 6);
+        let text = &book.take_dirty(0)[0].1;
+        assert!(text.contains("ts:12,gs:6,ps:8}"), "{text}");
+        assert!(text.contains("map:\"gggggg......\""), "{text}");
+        // The last block of the transmission does not go past the header's count.
+        let mut last = block(8, [true; 4], 9.0);
+        last.first_frame = 10;
+        book.block(3.0, "", "3 kHz", &h, &last);
+        let text = &book.take_dirty(0)[0].1;
+        assert!(text.contains("ts:12,"), "{text}");
     }
 
     #[test]
