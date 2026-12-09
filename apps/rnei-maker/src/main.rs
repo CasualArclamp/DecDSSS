@@ -86,6 +86,8 @@ struct App {
     parity: f64,
     resync: f64,
     wfid: bool,
+    /// The page was repaired when it was opened (`carousel::repair_page`).
+    repaired: bool,
     /// The last thing that happened, and whether it was an error.
     note: String,
     bad: bool,
@@ -107,6 +109,7 @@ impl App {
             parity: 25.0,
             resync: 60.0,
             wfid: false,
+            repaired: false,
             note: String::new(),
             bad: false,
             auto,
@@ -147,16 +150,27 @@ impl App {
                         .into_iter()
                         .map(|(n, d)| Item::new(n, d, false))
                         .collect();
+                    self.repaired = false;
                     self.say(format!("opened {} to change it", path.display()));
                 }
                 Err(e) => self.fail(e),
             }
             return;
         }
-        let page = match Item::read(path, false) {
+        let mut page = match Item::read(path, false) {
             Ok(p) => p,
             Err(e) => return self.fail(e),
         };
+        // A page saved from a browser has lost the first value of its statistics,
+        // and its script stops: put the value back (`carousel::repair_page`).
+        let repaired = match carousel::repair_page(&page.data) {
+            Some(data) => {
+                page = Item::new(page.name, data, false);
+                true
+            }
+            None => false,
+        };
+        self.repaired = repaired;
         self.items = vec![page];
         let mut found = 0;
         match carousel::pictures_of(path) {
@@ -173,10 +187,17 @@ impl App {
             }
             Err(e) => return self.fail(format!("cannot look for the pictures: {e}")),
         }
-        self.say(match found {
-            0 => "the page names no file that is beside it".into(),
+        let mut text = match found {
+            0 => "the page names no file that is beside it".to_string(),
             n => format!("found {n} file(s) that the page names"),
-        });
+        };
+        if repaired {
+            text.push_str(
+                ". The page was saved from a browser and had no first data00 value: \
+                 the value is put back, so its script runs. Your file is not changed.",
+            );
+        }
+        self.say(text);
     }
 
     /// Adds a file after the others. A file with a name that is there already
@@ -265,6 +286,19 @@ impl App {
                 Some(page) => {
                     ui.label(RichText::new(&page.name).strong());
                     ui.label(RichText::new(sizes(page)).weak());
+                    if self.repaired {
+                        ui.label(
+                            RichText::new("repaired")
+                                .color(Color32::from_rgb(60, 200, 140))
+                                .small(),
+                        )
+                        .on_hover_text(
+                            "The page was saved from a browser, which removed the first \
+                             value of its reception statistics. Its script then stops and \
+                             nothing on the page moves. The value is back in the copy that \
+                             goes into the .rnei file.",
+                        );
+                    }
                     no_stats(ui, &page.name);
                 }
                 None => {

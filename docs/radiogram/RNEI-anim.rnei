@@ -1,0 +1,164 @@
+DECDSSS-RNEI 1
+call=RNEI
+profile=4k
+mode=ds2-3/4
+depth=2
+repeat=1
+parity=25
+resync=60
+wfid=1
+file=8243 01e9509f RNEI-anim.html
+
+<!DOCTYPE html>
+<html lang=en>
+<meta charset=utf-8>
+<title>RNEI animation test</title>
+<!-- A test radiogram for DecDSSS: CSS and JavaScript animations in one small file.
+     It needs no other file. If NAME.js is beside it (the reception statistics of
+     DecDSSS or EasyDRF), the bars at the bottom show the numbers. -->
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#05060d;color:#dfe6ff;font:15px/1.4 Verdana,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+main{position:relative;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px}
+h1{margin:0;font-size:clamp(34px,9vw,96px);letter-spacing:.08em;animation:pulse 2s ease-in-out infinite}
+/* The colours are on each letter: a clip to the text does not reach a child that moves. */
+h1 span{display:inline-block;
+ background:linear-gradient(90deg,#ff3d81,#ffd23d,#3dffb5,#3d9bff,#c93dff,#ff3d81);background-size:300% 100%;
+ -webkit-background-clip:text;background-clip:text;color:transparent;
+ animation:hop 1.6s ease-in-out infinite,slide 4s linear infinite;
+ animation-delay:calc(var(--i)*.12s),calc(var(--i)*-.5s)}
+@keyframes slide{to{background-position:300% 0}}
+@keyframes pulse{50%{filter:drop-shadow(0 0 18px #3d9bff)}}
+@keyframes hop{0%,60%,100%{transform:translateY(0)}30%{transform:translateY(-.25em) rotate(-6deg)}}
+.row{display:flex;gap:46px;align-items:center;flex-wrap:wrap;justify-content:center}
+.scene{width:110px;height:110px;perspective:500px}
+.cube{width:100%;height:100%;position:relative;transform-style:preserve-3d;animation:spin 9s linear infinite}
+.cube i{position:absolute;inset:0;border:2px solid #3dffb5;background:#3dffb522;box-shadow:0 0 16px #3dffb5 inset}
+.cube i:nth-child(1){transform:translateZ(55px)}
+.cube i:nth-child(2){transform:rotateY(180deg) translateZ(55px)}
+.cube i:nth-child(3){transform:rotateY(90deg) translateZ(55px);border-color:#ff3d81;box-shadow:0 0 16px #ff3d81 inset}
+.cube i:nth-child(4){transform:rotateY(-90deg) translateZ(55px);border-color:#ff3d81;box-shadow:0 0 16px #ff3d81 inset}
+.cube i:nth-child(5){transform:rotateX(90deg) translateZ(55px);border-color:#ffd23d;box-shadow:0 0 16px #ffd23d inset}
+.cube i:nth-child(6){transform:rotateX(-90deg) translateZ(55px);border-color:#ffd23d;box-shadow:0 0 16px #ffd23d inset}
+@keyframes spin{to{transform:rotateX(360deg) rotateY(720deg)}}
+.eq{display:flex;gap:5px;align-items:flex-end;height:110px}
+.eq b{width:11px;height:100%;border-radius:3px;background:linear-gradient(#ff3d81,#ffd23d 45%,#3dffb5);transform-origin:bottom;transform:scaleY(.1)}
+.radar{width:110px;height:110px;border-radius:50%;border:2px solid #3d9bff;position:relative;overflow:hidden;
+ background:repeating-radial-gradient(circle,#0000 0 17px,#3d9bff44 17px 18px)}
+.radar:before{content:"";position:absolute;inset:0;background:conic-gradient(#3d9bffcc,#0000 28%);animation:turn 3s linear infinite}
+@keyframes turn{to{transform:rotate(360deg)}}
+p{margin:0;opacity:.8;text-align:center}
+#tx{font-family:monospace;color:#3dffb5;min-height:1.4em}
+#tx:after{content:"_";animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
+#st{position:fixed;left:0;right:0;bottom:0;padding:8px 12px;font-size:12px;background:#000a;display:none}
+#st div{height:6px;margin-top:5px;background:#333;border-radius:3px;overflow:hidden}
+#st u{display:block;height:100%;width:0;background:#3dffb5;transition:width 1s}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+<canvas id=c></canvas>
+<main>
+<h1 id=t>RNEI</h1>
+<div class=row>
+ <div class=scene><div class=cube><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+ <div class=eq id=eq></div>
+ <div class=radar></div>
+</div>
+<p id=tx></p>
+<p>Click or touch the page to make a burst of stars.</p>
+</main>
+<div id=st><span id=sl></span><div><u id=sb></u></div></div>
+<script>
+// The title: one span for each letter, so each letter hops in its turn.
+var t = document.getElementById("t");
+t.innerHTML = t.textContent.split("").map(function (ch, i) {
+  return '<span style="--i:' + i + '">' + ch + "</span>";
+}).join("");
+
+// The equaliser: bars that follow a sum of sines.
+var eq = document.getElementById("eq"), bars = [];
+for (var i = 0; i < 14; i++) bars.push(eq.appendChild(document.createElement("b")));
+
+// The typed line.
+var LINES = ["This page came to you as spread spectrum.", "Every animation here is in one small file.",
+  "CSS: title, cube, radar.  JavaScript: stars, waves, bars.", "73 from the test page."];
+var tx = document.getElementById("tx"), line = 0, pos = 0, hold = 0;
+setInterval(function () {
+  if (hold > 0) { hold--; return; }
+  var s = LINES[line];
+  if (pos <= s.length) { tx.textContent = s.slice(0, pos++); if (pos > s.length) hold = 25; }
+  else { pos = 0; line = (line + 1) % LINES.length; }
+}, 60);
+
+// The canvas: a star field that flies at you, waves at the bottom, and bursts.
+var c = document.getElementById("c"), g = c.getContext("2d"), W, H, stars = [], sparks = [];
+function size() { W = c.width = innerWidth; H = c.height = innerHeight; }
+size(); onresize = size;
+for (i = 0; i < 260; i++) stars.push({ x: Math.random() * 2 - 1, y: Math.random() * 2 - 1, z: Math.random() });
+function burst(x, y) {
+  for (var k = 0; k < 70; k++) {
+    var a = Math.random() * 6.283, v = 1 + Math.random() * 6;
+    sparks.push({ x: x, y: y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, hue: Math.random() * 360 });
+  }
+}
+onpointerdown = function (e) { burst(e.clientX, e.clientY); };
+function frame(ms) {
+  var now = ms / 1000, k, s;
+  g.fillStyle = "rgba(5,6,13,.35)";            // not a full clear: the stars leave trails
+  g.fillRect(0, 0, W, H);
+  for (k = 0; k < stars.length; k++) {
+    s = stars[k];
+    s.z -= .004;
+    if (s.z <= .02) { s.x = Math.random() * 2 - 1; s.y = Math.random() * 2 - 1; s.z = 1; }
+    var px = W / 2 + s.x / s.z * W / 2, py = H / 2 + s.y / s.z * H / 2, r = (1 - s.z) * 2.4;
+    g.fillStyle = "hsl(" + (200 + 120 * s.z) + ",90%," + (95 - 45 * s.z) + "%)";
+    g.fillRect(px, py, r, r);
+  }
+  for (var w = 0; w < 3; w++) {                // three waves in different colours
+    g.beginPath();
+    for (var x = 0; x <= W; x += 8) {
+      var y = H * .86 + Math.sin(x * .008 + now * (1 + w * .4) + w) * 22 + Math.sin(x * .021 - now * 1.7) * 9;
+      x ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.strokeStyle = ["#ff3d81aa", "#3dffb5aa", "#3d9bffaa"][w];
+    g.lineWidth = 2;
+    g.stroke();
+  }
+  for (k = sparks.length - 1; k >= 0; k--) {
+    s = sparks[k];
+    s.x += s.vx; s.y += s.vy; s.vy += .08; s.life -= .015;
+    if (s.life <= 0) { sparks.splice(k, 1); continue; }
+    g.fillStyle = "hsla(" + s.hue + ",100%,65%," + s.life + ")";
+    g.fillRect(s.x, s.y, 3, 3);
+  }
+  for (k = 0; k < bars.length; k++) {
+    var v = .5 + .3 * Math.sin(now * 3.1 + k * .9) + .2 * Math.sin(now * 7.3 + k * 2.3);
+    bars[k].style.transform = "scaleY(" + Math.max(.06, v).toFixed(3) + ")";
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+setInterval(function () { burst(Math.random() * W, Math.random() * H * .6); }, 4000);
+
+// The reception statistics, if the receiver wrote them (NAME.js beside this page).
+var data00, decdsss00, js = decodeURIComponent(location.pathname.split("/").pop()).replace(/\.[^.]*$/, "") + ".js", tries = 0;
+function stats() {
+  var el = document.createElement("script");
+  el.src = js + "?" + Date.now();
+  el.onload = function () {
+    el.remove();
+    if (!data00) return;
+    var d = data00, x = decdsss00, pc = d.ok ? 100 : d.ts ? Math.min(99, Math.round(100 * d.gs / d.ts)) : 0;
+    document.getElementById("st").style.display = "block";
+    document.getElementById("sl").textContent = "Rx " + pc + "% · good " + d.gs + " · bad " + (d.ts - d.gs) +
+      " · SNR " + d.SNRav + " dB · max " + d.SNRmax + " dB" + (x ? " · " + x.mode + " · " + x.band : "");
+    document.getElementById("sb").style.width = pc + "%";
+  };
+  el.onerror = function () { el.remove(); };
+  document.head.appendChild(el);
+  if (++tries < 600) setTimeout(stats, 1000);
+}
+stats();
+</script>
+</html>
