@@ -14,3 +14,6 @@
 *.cs16
 # Notes for Claude Code sessions: local only
 CLAUDE.md
+
+# .rnei files are made from a page (rnei-maker, decdsss pack): not kept in the repository.
+*.rnei
