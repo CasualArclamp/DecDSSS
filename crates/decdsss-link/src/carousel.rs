@@ -174,6 +174,57 @@ pub fn pictures_of(page: &std::path::Path) -> std::io::Result<Vec<std::path::Pat
         .collect())
 }
 
+/// The start value of the reception statistics, as a radiogram page has it in
+/// its first script (EasyDRF and DecDSSS write the same object to `NAME.js`).
+const FIRST_STATS: &[u8] =
+    b"<script id=snr>data00={ok:0,SNRav:0,SNRmax:0,ts:0,gs:0,ps:0};</script>";
+
+/// Repairs a radiogram page that was saved from a browser ("Save page as").
+///
+/// A radiogram page starts with a script that gives `data00` its first value.
+/// The page then puts a script that loads `NAME.js` in the place of that one, so
+/// the copy that a browser saves has no first value. Its script then stops with
+/// an error at the first read of `data00`, and nothing on the page moves.
+///
+/// Returns the page with the first value put back (after the doctype), and
+/// without the script tag that the browser saved in its place. `None` if the
+/// page does not read `data00`, or gives it a value itself.
+pub fn repair_page(page: &[u8]) -> Option<Vec<u8>> {
+    let has = |what: &[u8]| page.windows(what.len()).any(|w| w == what);
+    if !has(b"data00.") || has(b"data00=") || has(b"data00 =") {
+        return None;
+    }
+    // After the doctype, so the browser does not go to its quirks mode.
+    let lower: Vec<u8> = page.iter().take(64).map(u8::to_ascii_lowercase).collect();
+    let at = if lower.starts_with(b"<!doctype") {
+        page.iter().position(|&b| b == b'>').map_or(0, |i| i + 1)
+    } else {
+        0
+    };
+    let mut out = page[..at].to_vec();
+    out.extend_from_slice(FIRST_STATS);
+    // The tag the browser saved: <script id="snr" src="OLDNAME.js?v=..."></script>.
+    let rest = &page[at..];
+    const OPEN: &[u8] = b"<script id=\"snr\" src=\"";
+    const CLOSE: &[u8] = b"</script>";
+    let stale = rest
+        .windows(OPEN.len())
+        .position(|w| w == OPEN)
+        .and_then(|a| {
+            let end = rest[a..].windows(CLOSE.len()).position(|w| w == CLOSE)?;
+            // Only a tag with nothing in it (a short one) is that tag.
+            (end < 300).then_some((a, a + end + CLOSE.len()))
+        });
+    match stale {
+        Some((a, b)) => {
+            out.extend_from_slice(&rest[..a]);
+            out.extend_from_slice(&rest[b..]);
+        }
+        None => out.extend_from_slice(rest),
+    }
+    Some(out)
+}
+
 /// The first line of a `.rnei` file.
 const MAGIC: &str = "DECDSSS-RNEI 1";
 
@@ -493,6 +544,20 @@ mod tests {
         b.call = "RNEI".into();
         b.files[0].0 = "a/b.html".into();
         assert!(b.check().is_err());
+    }
+
+    #[test]
+    fn a_page_saved_from_a_browser_gets_its_first_value_back() {
+        let saved = b"<!DOCTYPE html>\n<html><script>var p=data00.gs;</script>\
+            <script id=\"snr\" src=\"RNEI-RRR31.js?v=1796814650095\"></script></body></html>";
+        let fixed = repair_page(saved).unwrap();
+        let text = String::from_utf8(fixed.clone()).unwrap();
+        assert!(text.starts_with("<!DOCTYPE html><script id=snr>data00={ok:0,"));
+        assert!(!text.contains("RNEI-RRR31.js"));
+        assert!(text.ends_with("</script></body></html>"));
+        // A page that is in order, and a page with no statistics, stay as they are.
+        assert_eq!(repair_page(&fixed), None);
+        assert_eq!(repair_page(b"<html><p>no numbers</p></html>"), None);
     }
 
     #[test]

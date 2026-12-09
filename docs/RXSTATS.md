@@ -135,7 +135,18 @@ from a page, its pictures and the transmit settings. It does not transmit.
 - *Save .rnei…* writes the file. The program can also open a `.rnei` file to change it.
 - A file whose name does not start with `RNEI`, `RCAR` or `SWRG` shows *no statistics*.
 
-`decdsss pack` does the same work on the command line. The person who makes the radiogram does this one time. The person at the
+`decdsss pack` does the same work on the command line.
+
+### A page that was saved from a browser
+
+Do not use "Save page as" in a browser to get a radiogram page, if you can get the
+file itself. A radiogram page starts with a script that gives `data00` its first
+value. The page then removes that script, so the copy that a browser saves has no
+first value. The script of that copy stops with an error, and no animation runs.
+
+The RNEI maker and `decdsss pack` find such a page and put the first value back in the
+copy that goes into the `.rnei` file (`carousel::repair_page`). The maker shows
+*repaired* beside the page. Your file on disk does not change. The person who makes the radiogram does this one time. The person at the
 transmitter loads the file and sends it.
 
 ```

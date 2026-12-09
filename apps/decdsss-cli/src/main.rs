@@ -1054,6 +1054,14 @@ fn pack(
 ) -> Result<()> {
     use decdsss_link::carousel::{Bundle, carousel_timeline, pack as pack_file, pictures_of};
     let mut files = vec![read_named(page)?];
+    // A page saved from a browser: put the first value of its statistics back.
+    if let Some(fixed) = decdsss_link::carousel::repair_page(&files[0].1) {
+        println!(
+            "{}: saved from a browser, no first data00 value: put back in the copy that is sent",
+            files[0].0
+        );
+        files[0].1 = fixed;
+    }
     // The pictures the page names, if they are beside it.
     if scan {
         for path in pictures_of(page).with_context(|| format!("cannot read {}", page.display()))? {
