@@ -132,6 +132,15 @@ pub fn peek(head_bytes: &[u8]) -> Option<(String, &[u8], usize)> {
     Some((name, &have[..have.len().min(h.data_len)], h.data_len))
 }
 
+/// The name in a container's front, for either form: the name is plain text in the
+/// compressed form too. `None` while the name is not all in.
+pub fn name(head_bytes: &[u8]) -> Option<String> {
+    let h = head(head_bytes)?;
+    std::str::from_utf8(head_bytes.get(3..3 + h.name_len)?)
+        .ok()
+        .map(str::to_string)
+}
+
 /// Unwraps a container of either form (trailing padding is ignored) and
 /// expands a compressed one. `None` if it is cut short, not a container, uses
 /// an unknown method or fails its CRC.
@@ -180,6 +189,17 @@ mod tests {
         let mut whole = c.clone();
         whole.extend_from_slice(&[0; 20]);
         assert_eq!(peek(&whole).unwrap().1, &data[..]);
+    }
+
+    #[test]
+    fn the_name_is_readable_in_both_forms() {
+        let text = "<p>RNEI</p>\n".repeat(60);
+        let (c, m) = pack_auto("RNEI31.html", text.as_bytes());
+        assert!(m.is_some());
+        assert_eq!(peek(&c), None, "the data of a compressed file has no front");
+        assert_eq!(name(&c[..40]).as_deref(), Some("RNEI31.html"));
+        assert_eq!(name(&pack("p.jpg", b"abc")).as_deref(), Some("p.jpg"));
+        assert_eq!(name(&c[..9]), None);
     }
 
     #[test]

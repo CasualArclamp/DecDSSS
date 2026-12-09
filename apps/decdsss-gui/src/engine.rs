@@ -287,6 +287,8 @@ struct Run {
     mr: MultiReceiver,
     spectrum: Spectrum,
     asm: Assembler,
+    /// Reception statistics for radiogram pages (`NAME.js` beside the file).
+    stats: decdsss_link::rxstats::StatsBook,
     out_dir: PathBuf,
     details: bool,
     samples: u64,
@@ -732,6 +734,10 @@ fn start(shared: &Arc<Mutex<Shared>>, cfg: &Config) -> Result<Run, String> {
         mr: MultiReceiver::with_bands(&bands, rate),
         spectrum: Spectrum::new(rate),
         asm: Assembler::new(),
+        stats: decdsss_link::rxstats::StatsBook::new(concat!(
+            "DecDSSS ",
+            env!("CARGO_PKG_VERSION")
+        )),
         out_dir: cfg.out_dir.clone(),
         details: cfg.details,
         samples: 0,
@@ -852,10 +858,30 @@ fn step(
         for tagged in r.mr.push(&chunk) {
             handle_event(shared, r, player, t, tagged.band, tagged.event);
         }
+        write_stats(shared, r);
         shared.lock().unwrap().level = peak;
     }
     publish(shared, r, false);
     true
+}
+
+/// Writes the statistics files that changed (`decdsss_link::rxstats`).
+fn write_stats(shared: &Arc<Mutex<Shared>>, r: &mut Run) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    for (js, text) in r.stats.take_dirty(now) {
+        if let Err(e) = decdsss_link::rxstats::write_js(&r.out_dir, &js, &text) {
+            log(shared, format!("cannot write {js}: {e}"));
+        }
+    }
+}
+
+/// The last part of a path, as text.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn handle_event(
@@ -931,6 +957,18 @@ fn handle_event(
                 );
             }
             let finished = r.asm.push(&header, &result);
+            // The statistics: this block, and the file's name as soon as the
+            // front of the file gives it.
+            r.stats.block(t, "", &p, &header, &result);
+            if finished.is_none()
+                && r.stats.wants_name(&header.call, header.session)
+                && let Some(name) = r.asm.name(&header.call, header.session)
+                && let Some(prog) = r.asm.progress(&header.call, header.session)
+            {
+                let path = unique(&r.out_dir, &clean_name(&name));
+                r.stats
+                    .named(&header.call, header.session, &file_name(&path), prog.need);
+            }
             if let Some(codec) = decdsss_link::voice::codec_of(header.ptype) {
                 if header.total_frames == 0 {
                     // Live speech: played as it comes, and drawn.
@@ -980,6 +1018,7 @@ fn handle_event(
         }
         Event::SegmentEnd { .. } => {}
         Event::EndOfTransmission { header, ratio, .. } => {
+            r.stats.ended(&header.call, header.session);
             log(
                 shared,
                 format!(
@@ -1172,10 +1211,13 @@ fn push_message(shared: &Arc<Mutex<Shared>>, r: &Run, m: Message) {
     g.version += 1;
 }
 
-fn save(shared: &Arc<Mutex<Shared>>, r: &Run, t: f64, f: ReceivedFile) {
+fn save(shared: &Arc<Mutex<Shared>>, r: &mut Run, t: f64, f: ReceivedFile) {
     let path = unique(&r.out_dir, &clean_name(&f.name));
     match std::fs::write(&path, &f.data) {
         Ok(()) => {
+            let need = r.asm.progress(&f.call, f.session).map_or(0, |p| p.need);
+            r.stats
+                .saved(&f.call, f.session, &file_name(&path), f.data.len(), need);
             log(
                 shared,
                 format!(

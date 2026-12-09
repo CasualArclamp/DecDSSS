@@ -378,6 +378,13 @@ impl Assembler {
         })
     }
 
+    /// The name of a transmission's file, once its first data frame is in. Unlike
+    /// [`Assembler::front`], this works for a compressed file too.
+    pub fn name(&self, call: &str, session: u8) -> Option<String> {
+        let t = self.transfers.get(&(call.to_string(), session))?;
+        container::name(&t.decoder.prefix())
+    }
+
     /// True once the file of a transmission has been delivered.
     pub fn is_done(&self, call: &str, session: u8) -> bool {
         self.transfers

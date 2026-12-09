@@ -1,0 +1,105 @@
+<!-- made by CasualArclamp -->
+# Reception statistics for a radiogram page
+
+A radiogram page is an HTML file that a station sends at the end of a broadcast. The
+page can show how well the listener received it. The receiver writes the numbers to a
+JavaScript file beside the page. The page loads that file again each second.
+
+The idea is from [EasyDRF](https://github.com/DazDSP/EasyDRF) by Daz Man
+(`Logging.cpp`). The pages of the [RNEI-RRR broadcasts](https://dazdsp.org/tech/RRR/index.html)
+use it. DecDSSS writes the same line as EasyDRF. Thus those pages work with DecDSSS
+with no change. DecDSSS also writes a second object with more data.
+
+The code is in `crates/decdsss-link/src/rxstats.rs`. The CLI (`decdsss rx`) and the GUI
+write the files to the folder of the received files.
+
+## Which files get statistics
+
+The rule is that of EasyDRF. The name of the file must start with `RNEI`, `RCAR` or
+`SWRG`, in capital letters.
+
+| Received file | Statistics file | Objects |
+|---|---|---|
+| `RNEI31.html` | `RNEI31.js` | `data00`, `decdsss00` |
+| `RCAR-x.htm` | `RCAR-x.js` | `data00`, `decdsss00` |
+| `SWRG-123-07.jpg` | `SWRG-123.js` | `data00` to `data20`, and `decdsss07` |
+
+- For `RNEI` and `RCAR`, the name of the statistics file is the name on disk with `.js`
+  in place of the extension. A page loads the file that has its own name.
+- If a file of that name is there already, DecDSSS saves the new file as `NAME-1.html`.
+  The statistics then go to `NAME-1.js`.
+- For `SWRG`, the two digits after the last `-` are the object number (0 to 29).
+- A last `.lz` in the name is ignored.
+
+## When the file is written
+
+- The receiver knows the name when the first data frame of the file decodes.
+- From then on, the receiver writes the file again after each block.
+- The receiver continues after the page is saved, until the station stops. A page that
+  loads the file each second thus shows live numbers.
+- A page that did not arrive complete also has a statistics file (`ok:0`).
+- The receiver writes a temporary file and renames it. Thus a page never reads half of
+  a file.
+
+## The EasyDRF object
+
+```js
+data00={ok:1,SNRav:9.6,SNRmax:12.1,ts:168,gs:168,ps:168};
+```
+
+| Field | EasyDRF | DecDSSS |
+|---|---|---|
+| `ok` | 1 when the file is saved | the same |
+| `SNRav` | average SNR, dB | mean of the in-band SNR of each block, dB |
+| `SNRmax` | maximum SNR, dB | in-band SNR of the best block, dB |
+| `ts` | total segments | frames in the transmission, data and coded |
+| `gs` | good segments | frames that decoded |
+| `ps` | position | one more than the number of the newest frame |
+
+The in-band SNR is the signal power divided by the noise power in the occupied band.
+It is the nearest quantity to the SNR that EasyDRF shows. The mean is a mean of dB
+values.
+
+DecDSSS adds coded frames, and any `need` frames rebuild the file. Thus `ok` can be 1
+while `gs` is less than `ts`.
+
+## The DecDSSS object
+
+```js
+decdsss00={v:1,rx:"DecDSSS 0.0.13",file:"RNEI31.html",saved:true,bytes:16264,
+call:"RNEI",session:0,mode:"DS2 3/4",depth:4,band:"4 kHz RNEI",bitrate:2100.0,sources:[""],
+snr:{av:1.1,max:3.9,min:-1.8,last:-0.8,es:5.1,ebn0:3.9,needs:4.0,measured:false,margin:-0.1},
+carrier:{av:0.02,min:-0.11,max:0.18},paths:{av:1.0,max:1},
+frames:{total:64,good:41,lost:23,need:51,pos:64,rebuilt:0,map:"ggggxggxxx..."},
+time:{first:6.7,last:31.4,written:1796809154,ended:true},
+hist:{t:[...],snr:[...],carrier:[...],paths:[...],good:[...],lost:[...],src:[...]}};
+```
+
+| Field | Meaning |
+|---|---|
+| `v` | version of this object (1) |
+| `rx` | name and version of the receiver |
+| `file`, `saved`, `bytes` | name on disk, whether the file is saved, its length |
+| `call`, `session` | callsign and session number from the header |
+| `mode`, `depth`, `band` | mode, interleaver depth and band, as text |
+| `bitrate` | information rate of the mode, bit/s |
+| `sources` | the recordings or sideband branches that gave blocks (`usb`, `lsb`, `sync`, `env`); one empty name for live audio |
+| `snr.av`, `max`, `min`, `last` | in-band SNR of the blocks, dB |
+| `snr.es`, `snr.ebn0` | mean Es/N0 and Eb/N0, dB |
+| `snr.needs` | Eb/N0 that the mode needs, dB; `measured` tells if that is a measurement |
+| `snr.margin` | `ebn0` minus `needs`, dB |
+| `carrier` | carrier offset of the blocks, Hz |
+| `paths` | number of rake fingers (propagation paths) |
+| `frames.total`, `good`, `lost` | frames in the transmission, decoded, and not decoded |
+| `frames.need` | number of frames that rebuild the file |
+| `frames.pos` | one more than the number of the newest frame |
+| `frames.rebuilt` | data frames that did not arrive and that the coded frames made again |
+| `frames.map` | one character for each frame: `g` good, `x` lost, `r` made again, `.` not yet sent |
+| `time.first`, `last` | time of the first and the newest block, seconds of audio |
+| `time.written` | time of this file, seconds since 1970 |
+| `time.ended` | the station sent its end mark |
+| `hist` | one entry for each block: time, in-band SNR, carrier, paths, good and lost frames, and the index into `sources` |
+
+A frame that decoded from one source stays good when a different source loses it.
+
+All text from the air (callsign, file name) is escaped in the file.

@@ -1150,6 +1150,22 @@ CRC-32 (payload frames).
 - **ARQ** (M5): a connected mode for files on the own codes of the two stations. It has
   selective repeat and ACK bitmaps sent at a robust mode.
 
+### Reception statistics for a radiogram page (2026-12-09)
+
+A received file whose name starts with `RNEI`, `RCAR` or `SWRG` gets a JavaScript file
+with reception statistics beside it. The first object in the file is that of EasyDRF
+(`data00`). Thus the HTML pages of the RNEI-RRR broadcasts show the numbers of DecDSSS
+with no change. A second object (`decdsss00`) has the link details, a frame map and
+the history of each block. The format is in [RXSTATS.md](RXSTATS.md).
+
+Rory decided these items: both objects in one file, the EasyDRF name rule, the history
+and the frame map, the link details, an example page, and a way to open the page from
+the GUI.
+
+*Measured* (2026-12-09): the page of RRR broadcast 31 (16264 bytes), sent on `4k` DS2 ¾
+through noise at 1.0 dB in-band SNR. The page in a browser showed
+`Rx:100% Good:64 Bad:0 SNR:1dB Max:1.3dB`. The statistics file gave 1.0 dB mean SNR.
+
 ## Receiver panels (GUI)
 
 The panels are built (egui, glow renderer). They have the instrument-panel style of

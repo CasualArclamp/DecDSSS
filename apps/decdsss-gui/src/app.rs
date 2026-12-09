@@ -1612,10 +1612,21 @@ impl App {
                         f.file.data.len(),
                         f.file.call
                     ))
-                    .on_hover_text(f.path.display().to_string())
+                    .on_hover_text(match stats_file(&f.path) {
+                        // A radiogram page: the browser shows it with its numbers.
+                        Some(js) => format!(
+                            "{}
+Opens in the browser. The page reads the reception                              statistics from {js}, which is updated while the station sends.",
+                            f.path.display()
+                        ),
+                        None => f.path.display().to_string(),
+                    })
                     .clicked()
                 {
                     let _ = open_path(&f.path);
+                }
+                if stats_file(&f.path).is_some() {
+                    ui.label(RichText::new("+ stats").weak().small());
                 }
             }
         });
@@ -1826,6 +1837,13 @@ impl App {
                 });
             });
     }
+}
+
+/// The statistics file of a received file, if it has one and the file is there.
+fn stats_file(p: &std::path::Path) -> Option<String> {
+    let name = p.file_name()?.to_string_lossy();
+    let js = decdsss_link::rxstats::target(&name)?.js;
+    p.with_file_name(&js).exists().then_some(js)
 }
 
 fn open_path(p: &std::path::Path) -> std::io::Result<()> {

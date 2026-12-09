@@ -999,6 +999,8 @@ struct RxRun {
     rate: f64,
     seen: u64,
     asm: Assembler,
+    /// Reception statistics for radiogram pages (`NAME.js` beside the file).
+    stats: decdsss_link::rxstats::StatsBook,
     out_dir: PathBuf,
     verbose: bool,
     files: usize,
@@ -1021,6 +1023,10 @@ impl RxRun {
             rate,
             seen: 0,
             asm: Assembler::new(),
+            stats: decdsss_link::rxstats::StatsBook::new(concat!(
+                "DecDSSS ",
+                env!("CARGO_PKG_VERSION")
+            )),
             out_dir: out_dir.to_path_buf(),
             verbose,
             files: 0,
@@ -1113,6 +1119,20 @@ impl RxRun {
                         );
                     }
                     let file = self.asm.push(&header, &result);
+                    // The statistics: this block, and the file's name as soon as
+                    // its first data frame gives it.
+                    let (call, session) = (header.call.as_str(), header.session);
+                    self.stats
+                        .block(t, self.tag.trim(), &tagged.band.label(), &header, &result);
+                    if file.is_none()
+                        && self.stats.wants_name(call, session)
+                        && let Some(name) = self.asm.name(call, session)
+                        && let Some(p) = self.asm.progress(call, session)
+                    {
+                        let path = unique(&self.out_dir, &sanitize(&name));
+                        self.stats.named(call, session, &file_name(&path), p.need);
+                    }
+                    let need = self.asm.progress(call, session).map_or(0, |p| p.need);
                     for v in self.asm.take_voice() {
                         match write_speech(
                             &self.out_dir,
@@ -1142,6 +1162,13 @@ impl RxRun {
                         match std::fs::write(&path, &f.data) {
                             Ok(()) => {
                                 self.files += 1;
+                                self.stats.saved(
+                                    &f.call,
+                                    f.session,
+                                    &file_name(&path),
+                                    f.data.len(),
+                                    need,
+                                );
                                 let pic = (f.ptype == PayloadType::Picture)
                                     .then(|| decdsss_image::decode(&f.data))
                                     .flatten()
@@ -1162,11 +1189,30 @@ impl RxRun {
                 }
                 Event::SegmentEnd { .. } => {}
                 Event::EndOfTransmission { header, ratio, .. } => {
+                    self.stats.ended(&header.call, header.session);
                     println!(
                         "[{t:7.1}s] {p}: {} has finished (postamble {ratio:.0}x its noise floor)",
                         header.call
                     );
                 }
+            }
+        }
+        self.write_stats();
+    }
+
+    /// Writes the statistics files that changed.
+    fn write_stats(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        for (js, text) in self.stats.take_dirty(now) {
+            match decdsss_link::rxstats::write_js(&self.out_dir, &js, &text) {
+                Ok(()) => {
+                    if self.verbose {
+                        println!("  statistics → {}", self.out_dir.join(&js).display());
+                    }
+                }
+                Err(e) => println!("cannot write {js}: {e}"),
             }
         }
     }
@@ -1226,6 +1272,13 @@ impl RxRun {
             }
         }
     }
+}
+
+/// The last part of a path, as text.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Whether `path` is to be read as I/Q: asked for, or two channels under a name
