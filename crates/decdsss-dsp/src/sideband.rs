@@ -53,8 +53,9 @@ impl Branch {
 /// it, outside the filter.
 const AUDIO_LOW_HZ: f64 = 100.0;
 /// Highest audio frequency a sideband branch keeps, Hz (or 0.45 of the sample rate,
-/// if that is lower). The 3 kHz profile ends at 3300 Hz.
-const AUDIO_HIGH_HZ: f64 = 4000.0;
+/// if that is lower). The 4 kHz profile ends at 4300 Hz, and a receiver searches
+/// 100 Hz more.
+const AUDIO_HIGH_HZ: f64 = 4500.0;
 /// Width of the sideband filter's edges, Hz.
 const EDGE_HZ: f64 = 100.0;
 /// Corner of the carrier filter, Hz: wide enough for HF fading (a few hertz),

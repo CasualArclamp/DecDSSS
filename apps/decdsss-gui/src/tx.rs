@@ -1942,10 +1942,16 @@ fn air_time(s: f64) -> String {
     }
 }
 
-/// The audio passband from 0 to 3.5 kHz with `band` filled in, and for 500 Hz
-/// the other two slots outlined (where two more stations can go).
+/// The audio passband from 0 to 3.5 kHz (4.5 kHz for the 4 kHz RNEI band) with
+/// `band` filled in, and for 500 Hz the other two slots outlined (where two more
+/// stations can go).
 fn band_strip(ui: &mut egui::Ui, band: Band) -> egui::Response {
-    const TOP_HZ: f64 = 3500.0;
+    #[allow(non_snake_case)] // it was a constant before the 4 kHz band
+    let TOP_HZ: f64 = if band.profile == Profile::W4000 {
+        4500.0
+    } else {
+        3500.0
+    };
     let w = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(w, 40.0), egui::Sense::hover());
     let p = ui.painter_at(rect);
@@ -1986,7 +1992,11 @@ fn band_strip(ui: &mut egui::Ui, band: Band) -> egui::Response {
         (1000.0, "1 kHz", egui::Align2::CENTER_TOP),
         (2000.0, "2 kHz", egui::Align2::CENTER_TOP),
         (3000.0, "3 kHz", egui::Align2::CENTER_TOP),
+        (4000.0, "4 kHz", egui::Align2::CENTER_TOP),
     ] {
+        if hz > TOP_HZ {
+            continue;
+        }
         let at = x(hz);
         p.line_segment([egui::pos2(at, base), egui::pos2(at, base + 3.0)], axis);
         p.text(

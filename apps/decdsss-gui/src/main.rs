@@ -27,7 +27,7 @@ use app::{App, Automation, SourceKind};
 use eframe::egui;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: decdsss-gui [--demo | --wav FILE] [--speed X] [--profile 500,2k4,3k] \
+const USAGE: &str = "usage: decdsss-gui [--demo | --wav FILE] [--speed X] [--profile 500,2k4,3k,rnei] \
 [--device NAME | --kiwi HOST[:PORT] --kiwi-freq KHZ] [--out-dir DIR] [--after SECS] [--screenshot OUT.png] [--plots LEFT,RIGHT] [--window-size WxH] [--tx] [--tx-file FILE] [--tx-text MSG|cq] [--tx-band 500@+500] [--tx-wfid] [--record-for SECS [--mic NAME]] [--view rx|tx|both] [--monitor OUTPUT] [--open-cat] [--fake-rig] | --write-demo OUT.wav";
 
 /// Attaches to the console of the process that started this one (a terminal), if
@@ -110,8 +110,15 @@ fn main() -> eframe::Result {
                 let list = value("--profile");
                 // A profile, and for 500 Hz optionally one slot (`500@-500`); plain
                 // `500` listens on all three.
-                let mut on = [false; 5];
+                let mut on = [false; 6];
                 for name in list.split(',') {
+                    // `all` is every band of an SSB filter (not the 4 kHz RNEI band).
+                    if name == "all" {
+                        for (i, b) in decdsss_core::Band::ALL.iter().enumerate() {
+                            on[i] |= decdsss_core::Band::DEFAULT.contains(b);
+                        }
+                        continue;
+                    }
                     let (prof, slot) = match name.split_once('@') {
                         Some((p, s)) => (p, decdsss_core::Slot::from_name(s)),
                         None => (name, None),

@@ -39,7 +39,7 @@ struct Cli {
 enum Command {
     /// Print the mode ladder with rates for each bandwidth profile.
     Modes {
-        /// Only this profile: 500, 2k4 or 3k.
+        /// Only this profile: 500, 2k4, 3k or 4k.
         #[arg(long)]
         profile: Option<String>,
     },
@@ -81,7 +81,7 @@ enum Command {
         /// Your callsign (also picks the spreading code your data rides on).
         #[arg(long)]
         call: String,
-        /// Bandwidth profile: 500, 2k4 or 3k.
+        /// Bandwidth profile: 500, 2k4, 3k, or 4k (RNEI: 4 kHz, for an AM broadcast).
         #[arg(long, default_value = "2k4")]
         profile: String,
         /// With --profile 500, where in the passband: -500, 0 or +500 Hz from the
@@ -111,7 +111,7 @@ enum Command {
         /// that fits --air seconds (a pass), drawn on the receiver as it arrives.
         #[arg(long, conflicts_with = "voice")]
         picture: bool,
-        /// Send a WAV recording as speech: Codec2 450 on 2k4, 700C on 3k.
+        /// Send a WAV recording as speech: Codec2 450 on 2k4, 700C on 3k, 1200 on 4k.
         #[arg(long)]
         voice: bool,
         /// With --voice, the Codec2 mode: 450, 700C, 1200 or 1600 (default from
@@ -218,6 +218,7 @@ enum Command {
         save: Option<PathBuf>,
         /// Profiles to listen on: all, or a comma-separated list of 500, 2k4, 3k.
         /// 500 listens on all three of its slots; 500@-500, 500@0 or 500@+500 on one.
+        /// The 4 kHz RNEI band is not in all: add rnei (or 4k), as in all,rnei.
         #[arg(long, default_value = "all")]
         profile: String,
         /// Where received files go.
@@ -267,7 +268,7 @@ enum Command {
         /// SNR in the profile's bandwidth, dB (omit for no noise).
         #[arg(long, allow_negative_numbers = true)]
         snr: Option<f64>,
-        /// The profile the SNR is stated in: 500, 2k4 or 3k.
+        /// The profile the SNR is stated in: 500, 2k4, 3k or 4k.
         #[arg(long, default_value = "2k4")]
         profile: String,
         /// Watterson fading: good, moderate, poor or flutter.
@@ -501,17 +502,25 @@ fn append_message(dir: &Path, t: f64, call: &str, band: &str, msg: &str) {
 }
 
 fn parse_profile(s: &str) -> Result<Profile> {
-    Profile::from_name(s).with_context(|| format!("unknown profile {s:?}: use 500, 2k4 or 3k"))
+    Profile::from_name(s)
+        .with_context(|| format!("unknown profile {s:?}: use 500, 2k4, 3k or 4k (rnei)"))
 }
 
-/// The bands to listen on: `all`, or a comma-separated list of profiles, where `500`
-/// is all three of its slots and `500@-500`, `500@0`, `500@+500` is one.
+/// The bands to listen on: a comma-separated list of profiles, where `500` is all
+/// three of its slots and `500@-500`, `500@0`, `500@+500` is one. `all` is every
+/// band that fits an SSB filter; the 4 kHz RNEI band is opt-in (`rnei` or `4k`), so
+/// `all,rnei` is every band.
 fn parse_bands(s: &str) -> Result<Vec<Band>> {
-    if s == "all" {
-        return Ok(Band::ALL.to_vec());
-    }
     let mut out = Vec::new();
     for item in s.split(',') {
+        if item == "all" {
+            for b in Band::DEFAULT {
+                if !out.contains(&b) {
+                    out.push(b);
+                }
+            }
+            continue;
+        }
         let (name, slot) = match item.split_once('@') {
             Some((n, sl)) => (
                 n,
@@ -1376,6 +1385,9 @@ fn rx_kiwi(
     let mut kept: Vec<f32> = Vec::new();
     let mut cfg = decdsss_kiwi::Config::new(address, freq_khz)?;
     cfg.lsb = lsb;
+    if bands.iter().any(|b| b.profile == Profile::W4000) {
+        cfg.high_cut_hz = decdsss_kiwi::WIDE_HIGH_CUT_HZ;
+    }
     cfg.password = password.to_string();
     let mut kiwi = decdsss_kiwi::KiwiStream::open(&cfg, std::time::Duration::from_secs(10))?;
     println!(

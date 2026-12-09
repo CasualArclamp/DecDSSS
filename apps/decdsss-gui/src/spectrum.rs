@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 /// FFT length.
 const N: usize = 4096;
-/// Highest frequency shown, Hz.
-pub const TOP_HZ: f64 = 4000.0;
+/// Highest frequency shown, Hz: above the 4 kHz RNEI band (300 to 4300 Hz).
+pub const TOP_HZ: f64 = 4500.0;
 /// Waterfall rows a second: one for every frame of a 60 Hz display.
 pub const ROW_RATE: f64 = 60.0;
 /// Time constants, seconds, of the smoothed spectrum and of the noise floor.

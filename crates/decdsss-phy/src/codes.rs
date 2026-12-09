@@ -44,7 +44,7 @@ pub const POLY7B: Poly = Poly {
     degree: 7,
     taps: &[0, 3],
 };
-/// x^9 + x^6 + x^4 + x^3 + 1: the preamble's end marker (B) on 2k4 and 3k.
+/// x^9 + x^6 + x^4 + x^3 + 1: the preamble's end marker (B) on 2k4, 3k and 4k.
 pub const POLY9B: Poly = Poly {
     degree: 9,
     taps: &[0, 3, 4, 6],
@@ -166,7 +166,7 @@ pub fn fwht(x: &mut [Complex32]) {
 pub const PRE_A_PERIODS: usize = 12;
 pub const PRE_B_PERIODS: usize = 2;
 
-/// The preamble's period in chips: 511 on 2k4 and 3k (266 / 213 ms), 127 on
+/// The preamble's period in chips: 511 on 2k4, 3k and 4k (266 / 213 / 160 ms), 127 on
 /// 500 Hz (318 ms).
 pub fn preamble_len(profile: decdsss_core::Profile) -> usize {
     match profile {

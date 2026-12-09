@@ -4,8 +4,8 @@
 use std::fmt;
 
 /// Root-raised-cosine roll-off for every profile. With α = 0.25 the chip
-/// rates below give occupied widths of exactly 500, 2400 and 3000 Hz, and
-/// they divide 48 kHz (120, 25 and 20 samples a chip).
+/// rates below give occupied widths of exactly 500, 2400, 3000 and 4000 Hz, and
+/// they divide 48 kHz (120, 25, 20 and 15 samples a chip).
 pub const ROLLOFF: f64 = 0.25;
 
 /// A bandwidth profile. `Copy` makes it a plain value like an integer: it is
@@ -18,10 +18,21 @@ pub enum Profile {
     W2400,
     /// 3 kHz, 300–3300 Hz: a wide SSB passband.
     W3000,
+    /// 4 kHz, 300–4300 Hz: the audio of an AM broadcast transmitter (made for
+    /// RNEI). It does not fit an SSB filter, so a receiver listens on it only
+    /// when asked ([`Band::DEFAULT`] leaves it out).
+    W4000,
 }
 
 impl Profile {
-    pub const ALL: [Profile; 3] = [Profile::N500, Profile::W2400, Profile::W3000];
+    /// Every profile. The header sends the index in this list in 2 bits, so the
+    /// order is part of the air interface and the list is now full.
+    pub const ALL: [Profile; 4] = [
+        Profile::N500,
+        Profile::W2400,
+        Profile::W3000,
+        Profile::W4000,
+    ];
 
     /// Chips a second.
     pub const fn chip_rate(self) -> u32 {
@@ -29,6 +40,7 @@ impl Profile {
             Profile::N500 => 400,
             Profile::W2400 => 1920,
             Profile::W3000 => 2400,
+            Profile::W4000 => 3200,
         }
     }
 
@@ -38,6 +50,7 @@ impl Profile {
             Profile::N500 => 1500.0,
             Profile::W2400 => 1500.0,
             Profile::W3000 => 1800.0,
+            Profile::W4000 => 2300.0,
         }
     }
 
@@ -63,6 +76,7 @@ impl Profile {
             Profile::N500 => "500",
             Profile::W2400 => "2k4",
             Profile::W3000 => "3k",
+            Profile::W4000 => "4k",
         }
     }
 
@@ -72,15 +86,17 @@ impl Profile {
             Profile::N500 => "500 Hz",
             Profile::W2400 => "2.4 kHz",
             Profile::W3000 => "3 kHz",
+            Profile::W4000 => "4 kHz RNEI",
         }
     }
 
-    /// Parses `500`, `2k4`/`2400`/`2.4k`, `3k`/`3000`.
+    /// Parses `500`, `2k4`/`2400`/`2.4k`, `3k`/`3000`, `4k`/`4000`/`rnei`.
     pub fn from_name(s: &str) -> Option<Profile> {
         match s.trim().to_ascii_lowercase().as_str() {
             "500" | "n500" => Some(Profile::N500),
             "2k4" | "2400" | "2.4k" | "2.4" => Some(Profile::W2400),
             "3k" | "3000" | "3.0k" | "3" => Some(Profile::W3000),
+            "4k" | "4000" | "4.0k" | "4" | "rnei" => Some(Profile::W4000),
             _ => None,
         }
     }
@@ -145,12 +161,23 @@ pub struct Band {
 
 impl Band {
     /// Every band, narrowest and lowest first.
-    pub const ALL: [Band; 5] = [
+    pub const ALL: [Band; 6] = [
         Band::new(Profile::N500, Slot::Low),
         Band::new(Profile::N500, Slot::Mid),
         Band::new(Profile::N500, Slot::High),
         Band::new(Profile::W2400, Slot::Mid),
         Band::new(Profile::W3000, Slot::Mid),
+        Band::new(Profile::W4000, Slot::Mid),
+    ];
+
+    /// The bands a receiver listens on when nobody chose: those that fit an SSB
+    /// filter. The 4 kHz RNEI band is opt-in (Rory, 2026-12-09).
+    pub const DEFAULT: [Band; 5] = [
+        Band::ALL[0],
+        Band::ALL[1],
+        Band::ALL[2],
+        Band::ALL[3],
+        Band::ALL[4],
     ];
 
     pub const fn new(profile: Profile, slot: Slot) -> Band {
@@ -179,7 +206,7 @@ impl Band {
     /// Human label: the profile's, and for a 500 Hz slot off the middle its shift.
     pub fn label(self) -> String {
         match (self.profile, self.slot) {
-            (Profile::N500, Slot::Mid) | (Profile::W2400 | Profile::W3000, _) => {
+            (Profile::N500, Slot::Mid) | (Profile::W2400 | Profile::W3000 | Profile::W4000, _) => {
                 self.profile.label().to_string()
             }
             (Profile::N500, s) => format!("{} {} Hz", self.profile.label(), s.name()),
@@ -203,6 +230,7 @@ mod tests {
         assert_eq!(Profile::N500.bandwidth_hz(), 500.0);
         assert_eq!(Profile::W2400.bandwidth_hz(), 2400.0);
         assert_eq!(Profile::W3000.bandwidth_hz(), 3000.0);
+        assert_eq!(Profile::W4000.bandwidth_hz(), 4000.0);
     }
 
     #[test]
@@ -210,6 +238,16 @@ mod tests {
         assert_eq!(Profile::W2400.edges_hz(), (300.0, 2700.0));
         assert_eq!(Profile::W3000.edges_hz(), (300.0, 3300.0));
         assert_eq!(Profile::N500.edges_hz(), (1250.0, 1750.0));
+    }
+
+    #[test]
+    fn the_rnei_band_is_opt_in() {
+        assert_eq!(Profile::W4000.edges_hz(), (300.0, 4300.0));
+        assert_eq!(Profile::from_name("RNEI"), Some(Profile::W4000));
+        assert!(Band::ALL.contains(&Band::mid(Profile::W4000)));
+        assert!(!Band::DEFAULT.contains(&Band::mid(Profile::W4000)));
+        // The header has 2 bits for the profile.
+        assert!(Profile::ALL.len() <= 4);
     }
 
     #[test]

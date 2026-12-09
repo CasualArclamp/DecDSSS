@@ -46,12 +46,13 @@ pub fn codec_of(ptype: PayloadType) -> Option<Codec> {
 }
 
 /// The codec that goes with a profile (the mode is [`Mode::voice`]): 450 on
-/// 2.4 kHz, 700C on 3 kHz, none on 500 Hz.
+/// 2.4 kHz, 700C on 3 kHz, 1200 on 4 kHz, none on 500 Hz.
 pub fn default_codec(profile: Profile) -> Option<Codec> {
     match profile {
         Profile::N500 => None,
         Profile::W2400 => Some(Codec::C450),
         Profile::W3000 => Some(Codec::C700C),
+        Profile::W4000 => Some(Codec::C1200),
     }
 }
 
@@ -69,11 +70,19 @@ pub fn default_codec(profile: Profile) -> Option<Codec> {
 /// (Measured by the plan, whole codec frames to a modem frame: 11 of 48 or 64 bits in
 /// 68 or 92 bytes, 17 and 8 at 3 kHz. DS2 3/4 on 2.4 kHz would carry 1200 at 0.99 and
 /// DS1 1/2 on 2.4 kHz 1600 at 0.93, below 1, so those are not suggested.)
+///
+/// On 4 kHz (RNEI) the pairs are 1200 on DS2 1/2 (the default, [`Mode::voice`]) and
+/// 1600 on DS2 2/3, both at 1.06, and 700C on DS4 2/3 at 1.25 (measured by the plan,
+/// `the_voice_modes_keep_up_with_their_codecs_only_just`).
 pub fn voice_mode(profile: Profile, codec: Codec) -> Option<Mode> {
     let ds = |sf, rate| Mode::new(decdsss_core::Family::DsPsk, sf, rate);
     use decdsss_core::CodeRate::{R1_2, R2_3, R3_4};
     match (profile, codec) {
-        (Profile::W2400, Codec::C450) | (Profile::W3000, Codec::C700C) => Mode::voice(profile),
+        (Profile::W2400, Codec::C450)
+        | (Profile::W3000, Codec::C700C)
+        | (Profile::W4000, Codec::C1200) => Mode::voice(profile),
+        (Profile::W4000, Codec::C1600) => ds(2, R2_3),
+        (Profile::W4000, Codec::C700C) => ds(4, R2_3),
         (Profile::W2400, Codec::C1200) => ds(1, R1_2),
         (Profile::W2400, Codec::C1600) => ds(1, R2_3),
         (Profile::W3000, Codec::C1200) => ds(2, R3_4),
@@ -306,6 +315,7 @@ mod tests {
         assert_eq!(codec_of(PayloadType::File), None);
         assert_eq!(default_codec(Profile::W2400), Some(Codec::C450));
         assert_eq!(default_codec(Profile::W3000), Some(Codec::C700C));
+        assert_eq!(default_codec(Profile::W4000), Some(Codec::C1200));
         assert_eq!(default_codec(Profile::N500), None);
     }
 
@@ -318,6 +328,9 @@ mod tests {
             (Profile::W2400, Codec::C1600),
             (Profile::W3000, Codec::C1200),
             (Profile::W3000, Codec::C1600),
+            (Profile::W4000, Codec::C1200),
+            (Profile::W4000, Codec::C1600),
+            (Profile::W4000, Codec::C700C),
         ] {
             let s = speech(6.0);
             let p = plan_voice(&spec(profile, codec), &s).unwrap();
@@ -400,6 +413,11 @@ mod tests {
         for (profile, codec) in [
             (Profile::W2400, Codec::C450),
             (Profile::W3000, Codec::C700C),
+            // 4 kHz: 1.06 for 1200 on DS2 1/2 and 1600 on DS2 2/3, 1.25 for 700C
+            // on DS4 2/3 (measured by the plan).
+            (Profile::W4000, Codec::C1200),
+            (Profile::W4000, Codec::C1600),
+            (Profile::W4000, Codec::C700C),
         ] {
             let p = plan_voice(&spec(profile, codec), &speech(10.0)).unwrap();
             assert!(
