@@ -1162,6 +1162,10 @@ A station can send a page and its pictures as a carousel (`tx --with FILE`, pass
 turn: `send::plan_passes`). An example page is in `docs/radiogram`. It shows the
 pictures as they arrive and a report of all files.
 
+A `.rnei` file holds a page, its pictures and the transmit settings (`decdsss pack`,
+`carousel::Bundle`). `tx` and the Transmit panel of the GUI load it. Rory asked for it
+on 2026-12-09.
+
 Rory decided these items: both objects in one file, the EasyDRF name rule, the history
 and the frame map, the link details, an example page, and a way to open the page from
 the GUI.

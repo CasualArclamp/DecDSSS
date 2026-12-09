@@ -7,6 +7,7 @@
 //! file is whole.
 
 pub mod assemble;
+pub mod carousel;
 pub mod compress;
 pub mod container;
 pub mod cq;

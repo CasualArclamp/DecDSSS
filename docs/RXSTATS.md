@@ -122,6 +122,54 @@ decdsss tx RNEI-demo.html --with RNEI-demo-1.jpg --with RNEI-demo-2.jpg --repeat
 - A file goes as it is. The name and the bytes do not change.
 - Each picture whose name starts with `RNEI` gets its own statistics file.
 
+## The `.rnei` file: one file that sets up the transmit side
+
+`decdsss pack` makes a `.rnei` file from a page, its pictures and the transmit
+settings. The person who makes the radiogram does this one time. The person at the
+transmitter loads the file and sends it.
+
+```
+decdsss pack RNEI31.html
+decdsss tx RNEI31.rnei -o show.wav
+```
+
+- `pack` adds the pictures by itself. It looks in the page for the names of files
+  that are in the same folder. `--no-scan` stops this. More files can follow the page
+  on the command line.
+- The defaults are those for RNEI: callsign `RNEI`, profile `4k`, mode `ds2-3/4`, depth
+  4, 2 passes, 25 % coded frames. Each has an option (`--call`, `--profile`, `--mode`,
+  `--depth`, `--repeat`, `--parity`, `--resync`, `--wfid`).
+- `pack` prints the size of each file on the air and the time of the transmission.
+  It also tells if a name does not start with `RNEI`, `RCAR` or `SWRG`, because such
+  a file gets no statistics.
+- `decdsss tx FILE.rnei` uses the settings in the file. `--call`, `--profile`, `--mode`,
+  `--depth`, `--repeat`, `--parity` and `--resync` on the command line are ignored.
+- In the GUI, *Choose…* in the Transmit panel takes a `.rnei` file. The file sets the
+  callsign, bandwidth, mode, depth, passes and coded frames. You can change them
+  before you send.
+
+The format is text lines, an empty line, then the bytes of the files:
+
+```
+DECDSSS-RNEI 1
+call=RNEI
+profile=4k
+mode=ds2-3/4
+depth=4
+repeat=2
+parity=25
+resync=60
+wfid=0
+file=8681 4668a090 RNEI-demo.html
+file=8777 62d0cbf7 RNEI-demo-1.jpg
+
+(8681 bytes, then 8777 bytes)
+```
+
+A `file` line has the length, the CRC-32 in hexadecimal and the name. The loader
+refuses a file that is cut short or damaged. The code is in
+`crates/decdsss-link/src/carousel.rs`.
+
 ## The example page
 
 [radiogram/RNEI-demo.html](radiogram/RNEI-demo.html) is a page that Daz or a different

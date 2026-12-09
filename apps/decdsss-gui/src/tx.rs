@@ -169,6 +169,10 @@ enum PackKey {
 
 pub struct TxPanel {
     file: Option<PathBuf>,
+    /// A .rnei file is loaded: its files go out as a carousel
+    /// (`decdsss_link::carousel`). With them, the length of each file's
+    /// container, for the preview.
+    bundle: Option<(Arc<decdsss_link::carousel::Bundle>, Vec<usize>)>,
     call: String,
     profile: Profile,
     /// Where a 500 Hz signal sits (the other profiles have no slots).
@@ -232,6 +236,7 @@ impl Default for TxPanel {
     fn default() -> Self {
         TxPanel {
             file: None,
+            bundle: None,
             call: String::new(),
             profile: Profile::W2400,
             slot: Slot::Mid,
@@ -450,8 +455,69 @@ impl TxPanel {
         };
     }
 
+    /// Takes the file as a .rnei file if it is one: its files become the carousel
+    /// to send, and its settings those of the panel (they can be changed after).
+    /// True if the file was one, also a damaged one (the note then says why).
+    fn load_bundle(&mut self, path: &Path) -> bool {
+        use decdsss_link::carousel::{Bundle, pack};
+        self.bundle = None;
+        let Ok(bytes) = std::fs::read(path) else {
+            return false;
+        };
+        if !Bundle::is_bundle(&bytes) {
+            return false;
+        }
+        match Bundle::read(&bytes) {
+            Ok(b) => {
+                self.call = b.call.clone();
+                self.profile = b.profile;
+                self.slot = Slot::Mid;
+                self.mode = b.mode.name();
+                self.depth = b.depth;
+                self.repeat = b.repeat;
+                self.parity = b.parity;
+                self.resync = b.resync;
+                self.wfid = b.wfid;
+                self.picture = false;
+                self.voice = false;
+                self.text = false;
+                let lens = b.files.iter().map(|(n, d)| pack(n, d).0.len()).collect();
+                self.note = format!(
+                    "{}: {} files, set up for {} {} {}",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    b.files.len(),
+                    b.call,
+                    b.profile.label(),
+                    b.mode
+                );
+                self.bundle = Some((Arc::new(b), lens));
+            }
+            Err(e) => self.note = e,
+        }
+        self.file = Some(path.to_path_buf());
+        true
+    }
+
+    /// The settings as a carousel is sent with them.
+    fn carousel_spec(&self, call: &str, session: u8) -> Result<SendSpec, String> {
+        Ok(SendSpec {
+            profile: self.profile,
+            mode: Mode::from_name(&self.mode).ok_or("choose a mode")?,
+            depth: self.depth,
+            call: call.to_string(),
+            session,
+            ptype: PayloadType::File,
+            resync_s: self.resync,
+            parity: self.parity / 100.0,
+            passes: self.repeat.max(1),
+        })
+    }
+
     /// Chooses a file, as if from the dialog.
     pub fn preload(&mut self, path: PathBuf) {
+        if self.load_bundle(&path) {
+            return;
+        }
         if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
@@ -1216,6 +1282,21 @@ impl TxPanel {
                 audio,
             });
         }
+        if let Some((b, _)) = &self.bundle {
+            // The files of a .rnei file, the passes in turn.
+            let spec = self.carousel_spec(&call, session)?;
+            let c = decdsss_link::carousel::plan_carousel(&spec, &b.files)?;
+            let chips = transmission_chips(&c.segments).ok_or("cannot build the header")?;
+            let audio =
+                chips_to_audio_at(&chips, self.band(), f64::from(rate), self.level, 1.0, 1.0);
+            let audio = self.with_lead(rate, &call, audio);
+            return Ok(Plan {
+                frames: c.segments.iter().map(|s| s.frames.len()).sum(),
+                segments: c.segments.len(),
+                seconds: audio.len() as f64 / f64::from(rate),
+                audio,
+            });
+        }
         let path = self.file.as_ref().ok_or("choose a file")?;
         let mode = Mode::from_name(&self.mode).ok_or("choose a mode")?;
         let (name, data, ptype) = if self.picture {
@@ -1347,20 +1428,35 @@ impl TxPanel {
                 } else if ui.button("Choose…").clicked()
                     && let Some(p) = rfd::FileDialog::new()
                         .add_filter("Pictures", &PICTURE_EXTENSIONS)
+                        .add_filter("Radiogram set (.rnei)", &["rnei"])
                         .add_filter("All files", &["*"])
                         .pick_file()
                 {
-                    // A picture is sent as one unless the box is cleared.
-                    self.picture = is_picture(&p);
-                    self.file = Some(p);
+                    // A .rnei file sets the panel up. A picture is sent as one
+                    // unless the box is cleared.
+                    if !self.load_bundle(&p) {
+                        self.picture = is_picture(&p);
+                        self.file = Some(p);
+                    }
                 }
                 if !self.voice {
-                    ui.label(
-                        self.file
-                            .as_ref()
-                            .and_then(|p| p.file_name())
-                            .map_or("none".into(), |n| n.to_string_lossy().into_owned()),
-                    );
+                    let name = self
+                        .file
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map_or("none".into(), |n| n.to_string_lossy().into_owned());
+                    match &self.bundle {
+                        Some((b, _)) => {
+                            let names: Vec<&str> =
+                                b.files.iter().map(|(n, _)| n.as_str()).collect();
+                            ui.label(format!("{name}: carousel of {} files", names.len()))
+                                .on_hover_text(names.join("
+"));
+                        }
+                        None => {
+                            ui.label(name);
+                        }
+                    }
                 }
                 });
             }
@@ -1380,6 +1476,10 @@ impl TxPanel {
                 let was_voice = self.voice;
                 self.picture = kind == 1;
                 self.voice = kind == 2;
+                // A carousel goes as files: another kind drops it.
+                if kind != 0 {
+                    self.bundle = None;
+                }
                 if self.voice
                     && !was_voice
                     && let Some(vm) = self.suggested_voice_mode()
@@ -1671,6 +1771,10 @@ impl TxPanel {
             parity: self.parity / 100.0,
             passes: self.repeat.max(1),
         };
+        if let Some((_, lens)) = &self.bundle {
+            let spec = self.carousel_spec("", 0).map_err(Problem)?;
+            return decdsss_link::carousel::carousel_timeline(&spec, lens).map_err(Problem);
+        }
         let path = self.file.as_ref().ok_or(Waiting("choose a file"))?;
         let (stream, ptype) = if self.picture {
             match (&self.pic_result, self.wanted_key()) {
