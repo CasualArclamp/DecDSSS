@@ -1632,6 +1632,81 @@ Opens in the browser. The page reads the reception                              
         });
     }
 
+    /// How well each file was received, and a line for all of them: the list a
+    /// listener reads at the end of a broadcast.
+    fn report_table(ui: &mut Ui, rows: &[decdsss_link::rxstats::ReportRow]) {
+        if rows.is_empty() {
+            return;
+        }
+        let saved = rows.iter().filter(|r| r.saved).count();
+        let good: usize = rows.iter().map(|r| r.good).sum();
+        let lost: usize = rows.iter().map(|r| r.lost).sum();
+        let pct = |g: usize, l: usize| {
+            if g + l == 0 {
+                "-".to_string()
+            } else {
+                format!("{:.0} %", 100.0 * g as f64 / (g + l) as f64)
+            }
+        };
+        let ended = rows.iter().all(|r| r.ended);
+        let title = format!(
+            "Report: {saved} of {} files saved, {} of frames good{}",
+            rows.len(),
+            pct(good, lost),
+            if ended { ", station stopped" } else { "" }
+        );
+        egui::CollapsingHeader::new(RichText::new(title).strong())
+            .id_salt("rx_report")
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("rx_report_rows")
+                    .max_height(170.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("rx_report_grid")
+                            .striped(true)
+                            .spacing([14.0, 3.0])
+                            .show(ui, |ui| {
+                                for h in [
+                                    "File",
+                                    "State",
+                                    "Frames",
+                                    "Good",
+                                    "Lost",
+                                    "Made again",
+                                    "SNR",
+                                    "Max",
+                                    "Margin",
+                                ] {
+                                    ui.label(RichText::new(h).weak().small());
+                                }
+                                ui.end_row();
+                                for r in rows {
+                                    ui.label(&r.name).on_hover_text(&r.call);
+                                    if r.saved {
+                                        ui.colored_label(Color32::from_rgb(60, 200, 140), "saved");
+                                    } else if r.ended {
+                                        ui.colored_label(
+                                            Color32::from_rgb(230, 90, 80),
+                                            "not complete",
+                                        );
+                                    } else {
+                                        ui.label("in progress");
+                                    }
+                                    ui.label(pct(r.good, r.lost));
+                                    ui.label(r.good.to_string());
+                                    ui.label(r.lost.to_string());
+                                    ui.label(r.rebuilt.to_string());
+                                    ui.label(format!("{:.1} dB", r.snr_db));
+                                    ui.label(format!("{:.1} dB", r.snr_max_db));
+                                    ui.label(format!("{:+.1} dB", r.margin_db));
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            });
+    }
+
     /// What has been received (messages, files, pictures, speech), stacked in a
     /// column: the place for it beside the transmit controls, where the window has
     /// the room.
@@ -1655,6 +1730,7 @@ Opens in the browser. The page reads the reception                              
         if !sh.files.is_empty() {
             Self::file_links(ui, &sh.files);
         }
+        Self::report_table(ui, &sh.report);
         self.pictures.retain(|k, _| {
             sh.pictures
                 .iter()
@@ -1675,6 +1751,9 @@ Opens in the browser. The page reads the reception                              
     fn files_and_log(&mut self, ui: &mut Ui, sh: &Shared, files_here: bool) {
         if files_here && !sh.files.is_empty() {
             Self::file_links(ui, &sh.files);
+        }
+        if files_here {
+            Self::report_table(ui, &sh.report);
         }
         for t in &sh.transfers {
             if !t.done && t.total > 0 {
@@ -2290,7 +2369,9 @@ impl eframe::App for App {
                 (g.dropped_share, g.dropped_frames, g.xruns, g.sample_rate),
             )
         };
+        let report = self.engine.shared.lock().unwrap().report.clone();
         let sh = Shared {
+            report,
             running,
             status,
             seconds,

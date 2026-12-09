@@ -190,6 +190,8 @@ pub struct Shared {
     pub spectrum: Option<SpectrumView>,
     pub log: VecDeque<String>,
     pub files: Vec<FileEntry>,
+    /// How well each file was received (`decdsss_link::rxstats`), oldest first.
+    pub report: Vec<decdsss_link::rxstats::ReportRow>,
     /// Text messages received, oldest first.
     pub messages: Vec<Message>,
     pub transfers: Vec<Transfer>,
@@ -874,6 +876,12 @@ fn write_stats(shared: &Arc<Mutex<Shared>>, r: &mut Run) {
         if let Err(e) = decdsss_link::rxstats::write_js(&r.out_dir, &js, &text) {
             log(shared, format!("cannot write {js}: {e}"));
         }
+    }
+    // The same numbers for the report in the window.
+    let rows = r.stats.rows();
+    let mut sh = shared.lock().unwrap();
+    if sh.report != rows {
+        sh.report = rows;
     }
 }
 
