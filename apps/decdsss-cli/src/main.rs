@@ -61,6 +61,45 @@ enum Command {
         #[arg(long, value_parser = parse_hex_byte)]
         civ: Option<u8>,
     },
+    /// Make a .rnei file: a radiogram page, its pictures and the transmit settings
+    /// in one file. `tx FILE.rnei` and the GUI's transmit panel then need nothing
+    /// more.
+    Pack {
+        /// The page (HTML). The pictures it names are added if they are beside it.
+        page: PathBuf,
+        /// More files to send after the page.
+        files: Vec<PathBuf>,
+        /// Do not look in the page for the names of its pictures.
+        #[arg(long)]
+        no_scan: bool,
+        /// The .rnei file to write (default: the page's name with .rnei).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// The station's callsign.
+        #[arg(long, default_value = "RNEI")]
+        call: String,
+        /// Bandwidth profile: 500, 2k4, 3k or 4k (rnei).
+        #[arg(long, default_value = "4k")]
+        profile: String,
+        /// Mode, as `decdsss modes` names it.
+        #[arg(long, default_value = "ds2-3/4")]
+        mode: String,
+        /// Codewords a block: 1, 2, 4 or 8.
+        #[arg(long, default_value_t = 4)]
+        depth: usize,
+        /// Passes: pass 1 of every file, then pass 2 of every file.
+        #[arg(long, default_value_t = 2)]
+        repeat: usize,
+        /// Coded frames, in percent of the data frames.
+        #[arg(long, default_value_t = 25.0)]
+        parity: f64,
+        /// Seconds of payload between preambles.
+        #[arg(long, default_value_t = 60.0)]
+        resync: f64,
+        /// Write the callsign and mode on the waterfall first.
+        #[arg(long)]
+        wfid: bool,
+    },
     /// Turn a file into a transmission (a WAV of audio to feed a radio).
     Tx {
         /// The file to send (not needed with --text or --cq).
@@ -78,8 +117,9 @@ enum Command {
         /// its own, so more copies get through a worse channel.
         #[arg(long, default_value_t = decdsss_link::cq::DEFAULT_COPIES)]
         copies: usize,
-        /// Your callsign (also picks the spreading code your data rides on).
-        #[arg(long)]
+        /// Your callsign (also picks the spreading code your data rides on). Not
+        /// needed with a .rnei file, which has its own.
+        #[arg(long, default_value = "")]
         call: String,
         /// Bandwidth profile: 500, 2k4, 3k, or 4k (RNEI: 4 kHz, for an AM broadcast).
         #[arg(long, default_value = "2k4")]
@@ -331,6 +371,33 @@ fn main() -> Result<()> {
             baud,
             civ,
         } => rig(model.as_deref(), port.as_deref(), baud, civ),
+        Command::Pack {
+            page,
+            files,
+            no_scan,
+            output,
+            call,
+            profile,
+            mode,
+            depth,
+            repeat,
+            parity,
+            resync,
+            wfid,
+        } => pack(
+            &page,
+            &files,
+            !no_scan,
+            output.as_deref(),
+            &call,
+            &profile,
+            &mode,
+            depth,
+            repeat,
+            parity,
+            resync,
+            wfid,
+        ),
         Command::Tx {
             file,
             text,
@@ -614,6 +681,29 @@ fn tx(
     if output.is_none() && play.is_none() {
         bail!("give -o FILE.wav to write the audio and/or --play DEVICE to play it");
     }
+    // A .rnei file has the files and the settings: they take the place of --call,
+    // --profile, --mode, --depth, --repeat, --parity and --resync.
+    let bundle = match (&payload, file) {
+        (Payload::File(_), Some(path)) => read_bundle(path)?,
+        _ => None,
+    };
+    let bundle_mode = bundle.as_ref().map(|b| b.mode.name());
+    let (call, profile, mode, depth, resync, parity, repeat, wfid) = match &bundle {
+        Some(b) => (
+            b.call.as_str(),
+            b.profile.name(),
+            bundle_mode.as_deref(),
+            b.depth,
+            b.resync,
+            b.parity,
+            b.repeat,
+            wfid || b.wfid,
+        ),
+        None => (call, profile, mode, depth, resync, parity, repeat, wfid),
+    };
+    if call.is_empty() {
+        bail!("give your callsign with --call");
+    }
     let profile = parse_profile(profile)?;
     let slot = Slot::from_name(slot)
         .with_context(|| format!("unknown slot {slot:?}: use -500, 0 or +500"))?;
@@ -722,73 +812,57 @@ fn tx(
         );
         (p.segments, summary)
     } else if let Payload::File(with) = &payload
-        && !with.is_empty()
+        && (!with.is_empty() || bundle.is_some())
     {
-        // A carousel: every file planned by itself, then the passes in turn.
-        let first = file.context("give the file to send")?;
-        let files: Vec<&Path> = std::iter::once(first)
-            .chain(with.iter().map(PathBuf::as_path))
+        // A carousel: the files of a .rnei file, or the file and those of --with.
+        let files: Vec<(String, Vec<u8>)> = match &bundle {
+            Some(b) => b.files.clone(),
+            None => std::iter::once(file.context("give the file to send")?)
+                .chain(with.iter().map(PathBuf::as_path))
+                .map(read_named)
+                .collect::<Result<_>>()?,
+        };
+        let spec = SendSpec {
+            profile,
+            mode,
+            depth,
+            call: call.clone(),
+            session: session & 63,
+            ptype: PayloadType::File,
+            resync_s: resync,
+            parity: parity / 100.0,
+            passes: repeat.max(1),
+        };
+        let c = decdsss_link::carousel::plan_carousel(&spec, &files).map_err(anyhow::Error::msg)?;
+        let lines: Vec<String> = c
+            .files
+            .iter()
+            .map(|f| {
+                format!(
+                    "  {}: {} bytes{}, session {}, {} data frames, {} frames a pass",
+                    f.name,
+                    f.bytes,
+                    f.method.map_or(String::new(), |m| format!(
+                        " ({} to {} bytes)",
+                        m.label(),
+                        f.packed
+                    )),
+                    f.session,
+                    f.data_frames,
+                    f.per_pass,
+                )
+            })
             .collect();
-        if files.len() > 64 {
-            bail!("a carousel has 64 files at most (the session number has 6 bits)");
-        }
-        let passes = repeat.max(1);
-        let mut by_file = Vec::new();
-        let mut lines = Vec::new();
-        for (i, path) in files.iter().enumerate() {
-            let spec = SendSpec {
-                profile,
-                mode,
-                depth,
-                call: call.clone(),
-                session: (session + i as u8) & 63,
-                ptype: PayloadType::File,
-                resync_s: resync,
-                parity: parity / 100.0,
-                passes,
-            };
-            let data =
-                std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "file".into());
-            let (stream, method) = container::pack_auto(&name, &data);
-            let (plan, pass_segs) = decdsss_link::plan_passes(&spec, &stream)
-                .map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
-            lines.push(format!(
-                "  {name}: {} bytes{}, session {}, {} data + {} coded frames a pass",
-                data.len(),
-                method.map_or(String::new(), |m| format!(
-                    " ({} to {} bytes)",
-                    m.label(),
-                    stream.len()
-                )),
-                spec.session,
-                plan.data_frames,
-                plan.coded_first_pass,
-            ));
-            by_file.push(pass_segs);
-        }
-        let mut segs = Vec::new();
-        for pass in 0..passes {
-            for f in &by_file {
-                segs.extend(f.get(pass).cloned().unwrap_or_default());
-            }
-        }
         let summary = format!(
-            "carousel of {} files, {passes} pass(es), {} segment(s), {} {} depth {depth}
-{}",
-            files.len(),
-            segs.len(),
+            "carousel of {} files from {call}, {} pass(es), {} segment(s), {} {} depth {depth}\n{}",
+            c.files.len(),
+            c.passes,
+            c.segments.len(),
             profile.label(),
             mode,
-            lines.join(
-                "
-"
-            )
+            lines.join("\n")
         );
-        (segs, summary)
+        (c.segments, summary)
     } else {
         let spec = SendSpec {
             profile,
@@ -942,6 +1016,127 @@ fn apply_key_opts(mut c: decdsss_rig::Config, o: &KeyOpts) -> Result<decdsss_rig
     }
     c.check().map_err(anyhow::Error::msg)?;
     Ok(c)
+}
+
+/// A file's name and bytes.
+fn read_named(path: &Path) -> Result<(String, Vec<u8>)> {
+    let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    Ok((file_name(path), data))
+}
+
+/// The .rnei file at `path`, or `None` if the file is not one.
+fn read_bundle(path: &Path) -> Result<Option<decdsss_link::carousel::Bundle>> {
+    use decdsss_link::carousel::Bundle;
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    if !Bundle::is_bundle(&bytes) {
+        return Ok(None);
+    }
+    Bundle::read(&bytes)
+        .map(Some)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+}
+
+/// `pack`: makes a .rnei file from a page, its pictures and the transmit settings.
+#[allow(clippy::too_many_arguments)]
+fn pack(
+    page: &Path,
+    more: &[PathBuf],
+    scan: bool,
+    output: Option<&Path>,
+    call: &str,
+    profile: &str,
+    mode: &str,
+    depth: usize,
+    repeat: usize,
+    parity: f64,
+    resync: f64,
+    wfid: bool,
+) -> Result<()> {
+    use decdsss_link::carousel::{Bundle, carousel_timeline, named_in_page, pack as pack_file};
+    let mut files = vec![read_named(page)?];
+    let folder = page
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // The pictures the page names, if they are beside it.
+    if scan {
+        let beside: Vec<String> = std::fs::read_dir(folder)
+            .with_context(|| format!("cannot read {}", folder.display()))?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        for name in named_in_page(&files[0].0, &files[0].1, &beside) {
+            // Not the statistics files that a receiver wrote there.
+            if !name.to_ascii_lowercase().ends_with(".js") {
+                files.push(read_named(&folder.join(&name))?);
+            }
+        }
+    }
+    for path in more {
+        let f = read_named(path)?;
+        if !files.iter().any(|(n, _)| *n == f.0) {
+            files.push(f);
+        }
+    }
+    let bundle = Bundle {
+        call: normalise_call(call).with_context(|| {
+            format!("{call:?} is not a callsign this modem can send (A-Z, 0-9 and /, up to 9)")
+        })?,
+        profile: parse_profile(profile)?,
+        mode: Mode::from_name(mode).with_context(|| format!("unknown mode {mode:?}"))?,
+        depth,
+        repeat: repeat.max(1),
+        parity,
+        resync,
+        wfid,
+        files,
+    };
+    bundle.check().map_err(anyhow::Error::msg)?;
+    let output = match output {
+        Some(o) => o.to_path_buf(),
+        None => page.with_extension("rnei"),
+    };
+    let bytes = bundle.write();
+    std::fs::write(&output, &bytes)
+        .with_context(|| format!("cannot write {}", output.display()))?;
+    // What the file will be on the air.
+    let spec = bundle.spec(0).map_err(anyhow::Error::msg)?;
+    let lens: Vec<usize> = bundle
+        .files
+        .iter()
+        .map(|(n, d)| pack_file(n, d).0.len())
+        .collect();
+    let t = carousel_timeline(&spec, &lens).map_err(anyhow::Error::msg)?;
+    println!(
+        "{} ({} bytes): {} {} {} depth {}, {} pass(es), {:.0} % coded frames",
+        output.display(),
+        bytes.len(),
+        bundle.call,
+        bundle.profile.label(),
+        bundle.mode,
+        bundle.depth,
+        bundle.repeat,
+        bundle.parity
+    );
+    for ((name, data), packed) in bundle.files.iter().zip(&lens) {
+        let warn = if decdsss_link::rxstats::target(name).is_none() {
+            "  (no statistics: the name does not start with RNEI, RCAR or SWRG)"
+        } else {
+            ""
+        };
+        println!("  {name}: {} bytes, {packed} on the air{warn}", data.len());
+    }
+    let s = t.seconds();
+    println!(
+        "{} frames, {:.0} s of signal ({} min {:02} s)",
+        t.frames,
+        s,
+        s as u64 / 60,
+        s as u64 % 60
+    );
+    println!("send it with: decdsss tx {} -o show.wav", output.display());
+    Ok(())
 }
 
 /// What `tx` sends.
