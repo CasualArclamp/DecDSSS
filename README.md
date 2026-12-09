@@ -42,6 +42,8 @@ You can record speech into the Transmit window from any input device.
 | Occupies (audio) | 1250–1750 Hz | 300–2700 Hz | 300–3300 Hz | 300–4300 Hz |
 | Information rate | 5.5 – 525 bit/s | 26 – 2520 bit/s | 33 – 3150 bit/s | 44 – 4200 bit/s |
 
+A received radiogram page (`RNEI…html`) gets live reception statistics that the page shows, as with EasyDRF: [docs/RXSTATS.md](docs/RXSTATS.md).
+
 The receiver does not listen on 4 kHz by default. Select the *4 kHz RNEI* band in the GUI, or use `rx --profile rnei`.
 
 - Each station has its own Gold code from its callsign. Thus several stations on one frequency decode at the same time.

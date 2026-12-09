@@ -12,6 +12,7 @@ pub mod container;
 pub mod cq;
 pub mod erasure;
 pub mod live;
+pub mod rxstats;
 pub mod send;
 pub mod text;
 pub mod voice;
