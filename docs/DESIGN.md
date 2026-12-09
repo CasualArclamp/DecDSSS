@@ -1158,6 +1158,10 @@ with reception statistics beside it. The first object in the file is that of Eas
 with no change. A second object (`decdsss00`) has the link details, a frame map and
 the history of each block. The format is in [RXSTATS.md](RXSTATS.md).
 
+A station can send a page and its pictures as a carousel (`tx --with FILE`, passes in
+turn: `send::plan_passes`). An example page is in `docs/radiogram`. It shows the
+pictures as they arrive and a report of all files.
+
 Rory decided these items: both objects in one file, the EasyDRF name rule, the history
 and the frame map, the link details, an example page, and a way to open the page from
 the GUI.

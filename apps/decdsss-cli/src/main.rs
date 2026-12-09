@@ -107,6 +107,12 @@ enum Command {
         /// Passes to send; each later pass sends new coded frames.
         #[arg(long, default_value_t = 1)]
         repeat: usize,
+        /// Send this file too, after the first one (give the option again for each
+        /// file): a carousel, for a page and its pictures. With --repeat N, pass 1
+        /// of every file goes first, then pass 2 of every file. Each file gets the
+        /// next session number.
+        #[arg(long = "with", value_name = "FILE", conflicts_with_all = ["text", "cq", "picture", "voice"])]
+        with: Vec<PathBuf>,
         /// Send the file as a picture: scaled and compressed to a progressive JPEG
         /// that fits --air seconds (a pass), drawn on the receiver as it arrives.
         #[arg(long, conflicts_with = "voice")]
@@ -338,6 +344,7 @@ fn main() -> Result<()> {
             resync,
             parity,
             repeat,
+            with,
             picture,
             voice,
             codec,
@@ -381,7 +388,7 @@ fn main() -> Result<()> {
                     save_jpeg,
                 })
             } else {
-                Payload::File
+                Payload::File(with)
             },
             session,
             rate,
@@ -714,6 +721,74 @@ fn tx(
             mode,
         );
         (p.segments, summary)
+    } else if let Payload::File(with) = &payload
+        && !with.is_empty()
+    {
+        // A carousel: every file planned by itself, then the passes in turn.
+        let first = file.context("give the file to send")?;
+        let files: Vec<&Path> = std::iter::once(first)
+            .chain(with.iter().map(PathBuf::as_path))
+            .collect();
+        if files.len() > 64 {
+            bail!("a carousel has 64 files at most (the session number has 6 bits)");
+        }
+        let passes = repeat.max(1);
+        let mut by_file = Vec::new();
+        let mut lines = Vec::new();
+        for (i, path) in files.iter().enumerate() {
+            let spec = SendSpec {
+                profile,
+                mode,
+                depth,
+                call: call.clone(),
+                session: (session + i as u8) & 63,
+                ptype: PayloadType::File,
+                resync_s: resync,
+                parity: parity / 100.0,
+                passes,
+            };
+            let data =
+                std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "file".into());
+            let (stream, method) = container::pack_auto(&name, &data);
+            let (plan, pass_segs) = decdsss_link::plan_passes(&spec, &stream)
+                .map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+            lines.push(format!(
+                "  {name}: {} bytes{}, session {}, {} data + {} coded frames a pass",
+                data.len(),
+                method.map_or(String::new(), |m| format!(
+                    " ({} to {} bytes)",
+                    m.label(),
+                    stream.len()
+                )),
+                spec.session,
+                plan.data_frames,
+                plan.coded_first_pass,
+            ));
+            by_file.push(pass_segs);
+        }
+        let mut segs = Vec::new();
+        for pass in 0..passes {
+            for f in &by_file {
+                segs.extend(f.get(pass).cloned().unwrap_or_default());
+            }
+        }
+        let summary = format!(
+            "carousel of {} files, {passes} pass(es), {} segment(s), {} {} depth {depth}
+{}",
+            files.len(),
+            segs.len(),
+            profile.label(),
+            mode,
+            lines.join(
+                "
+"
+            )
+        );
+        (segs, summary)
     } else {
         let spec = SendSpec {
             profile,
@@ -875,7 +950,8 @@ enum Payload {
     Text(String),
     /// A CQ packet of this many copies (see `decdsss_link::cq`).
     Cq(usize),
-    File,
+    /// A file, and the files that follow it in a carousel.
+    File(Vec<PathBuf>),
     Picture(PictureOpts),
     Voice(VoiceOpts),
 }
@@ -987,6 +1063,17 @@ fn unique(dir: &Path, name: &str) -> PathBuf {
         .map(|i| dir.join(format!("{stem}-{i}{ext}")))
         .find(|p| !p.exists())
         .unwrap()
+}
+
+/// Where a received file goes: under its own name if that is free, or if the file
+/// there has the same bytes (a carousel sends a file again, and a page finds its
+/// pictures by name). If not, under the next free name (`NAME-1.ext`).
+fn place(dir: &Path, name: &str, data: &[u8]) -> PathBuf {
+    let plain = dir.join(name);
+    match std::fs::read(&plain) {
+        Ok(old) if old == data => plain,
+        _ => unique(dir, name),
+    }
 }
 
 /// Everything `rx` keeps while it listens, whatever the audio comes from.
@@ -1129,8 +1216,9 @@ impl RxRun {
                         && let Some(name) = self.asm.name(call, session)
                         && let Some(p) = self.asm.progress(call, session)
                     {
-                        let path = unique(&self.out_dir, &sanitize(&name));
-                        self.stats.named(call, session, &file_name(&path), p.need);
+                        // The name on disk is not sure until the file is whole
+                        // (`place`). The plain name is right for a file sent again.
+                        self.stats.named(call, session, &sanitize(&name), p.need);
                     }
                     let need = self.asm.progress(call, session).map_or(0, |p| p.need);
                     for v in self.asm.take_voice() {
@@ -1158,7 +1246,7 @@ impl RxRun {
                         self.messages += 1;
                         append_message(&self.out_dir, t, &f.call, &p, &msg);
                     } else if let Some(f) = file {
-                        let path = unique(&self.out_dir, &sanitize(&f.name));
+                        let path = place(&self.out_dir, &sanitize(&f.name), &f.data);
                         match std::fs::write(&path, &f.data) {
                             Ok(()) => {
                                 self.files += 1;
@@ -1189,7 +1277,7 @@ impl RxRun {
                 }
                 Event::SegmentEnd { .. } => {}
                 Event::EndOfTransmission { header, ratio, .. } => {
-                    self.stats.ended(&header.call, header.session);
+                    self.stats.ended(&header.call);
                     println!(
                         "[{t:7.1}s] {p}: {} has finished (postamble {ratio:.0}x its noise floor)",
                         header.call
@@ -1222,6 +1310,15 @@ impl RxRun {
             "{} header(s), {} frames decoded, {} lost, {} file(s) complete, {} message(s)",
             self.headers, self.frames_ok, self.frames_bad, self.files, self.messages
         );
+        // How well each file came in (in-band SNR; the margin is over the Eb/N0
+        // the mode needs).
+        let report = self.stats.report();
+        if !report.is_empty() {
+            println!("Files:");
+            for line in report {
+                println!("  {line}");
+            }
+        }
         for (call, session) in &self.open {
             if let Some(vp) = self.asm.voice_progress(call, *session)
                 && vp.have < vp.total
