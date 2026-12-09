@@ -657,6 +657,14 @@ fn start(shared: &Arc<Mutex<Shared>>, cfg: &Config) -> Result<Run, String> {
         } => {
             let mut k = decdsss_kiwi::Config::new(address, *freq_khz).map_err(|e| e.to_string())?;
             k.lsb = *lsb;
+            // The 4 kHz RNEI band needs a wider passband from the Kiwi.
+            if cfg
+                .bands
+                .iter()
+                .any(|b| b.profile == decdsss_core::Profile::W4000)
+            {
+                k.high_cut_hz = decdsss_kiwi::WIDE_HIGH_CUT_HZ;
+            }
             k.ident = ident.clone();
             log(
                 shared,
@@ -696,7 +704,7 @@ fn start(shared: &Arc<Mutex<Shared>>, cfg: &Config) -> Result<Run, String> {
         }
     };
     let bands = if cfg.bands.is_empty() {
-        Band::ALL.to_vec()
+        Band::DEFAULT.to_vec()
     } else {
         cfg.bands.clone()
     };

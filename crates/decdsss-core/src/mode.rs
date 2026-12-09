@@ -167,13 +167,15 @@ impl Mode {
         v
     }
 
-    /// The voice mode for a profile (Codec2 450 on 2k4, 700C on 3k); `None`
-    /// on 500 Hz, which is too slow for any codec.
+    /// The voice mode for a profile (Codec2 450 on 2k4, 700C on 3k, 1200 on 4k);
+    /// `None` on 500 Hz, which is too slow for any codec.
     pub fn voice(profile: Profile) -> Option<Mode> {
         match profile {
             Profile::N500 => None,
             Profile::W2400 => Mode::new(Family::DsPsk, 4, CodeRate::R2_3),
             Profile::W3000 => Mode::new(Family::DsPsk, 4, CodeRate::R3_4),
+            // 1400 bit/s (derived: 3200 / 2 × 2 × 7/8 × 1/2).
+            Profile::W4000 => Mode::new(Family::DsPsk, 2, CodeRate::R1_2),
         }
     }
 
@@ -457,6 +459,8 @@ mod tests {
         assert!(v24.info_bit_rate(Profile::W2400) >= 450.0 * 1.2);
         assert!(v30.info_bit_rate(Profile::W3000) >= 700.0 * 1.1);
         assert_eq!(Mode::voice(Profile::N500), None);
+        let v40 = Mode::voice(Profile::W4000).unwrap();
+        assert_eq!(v40.info_bit_rate(Profile::W4000), 1400.0);
     }
 
     #[test]

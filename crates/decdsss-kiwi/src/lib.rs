@@ -43,6 +43,9 @@ pub const DEFAULT_PORT: u16 = 8073;
 /// receiver searches beyond each edge.
 pub const LOW_CUT_HZ: i32 = 100;
 pub const HIGH_CUT_HZ: i32 = 3600;
+/// The upper edge for the 4 kHz RNEI band (300 to 4300 Hz), with the same margin
+/// and 200 Hz for the Kiwi's filter edge. A Kiwi at 12 kHz passes up to 6 kHz.
+pub const WIDE_HIGH_CUT_HZ: i32 = 4600;
 /// How often the Kiwi is told the connection is alive (it gives up after 60 s).
 const KEEPALIVE: Duration = Duration::from_secs(2);
 /// Missing frames put back as silence, at most (a longer run is a stream that
@@ -71,6 +74,9 @@ pub struct Config {
     pub freq_khz: f64,
     /// Lower sideband (else upper).
     pub lsb: bool,
+    /// Upper edge of the passband, Hz from the carrier ([`HIGH_CUT_HZ`], or
+    /// [`WIDE_HIGH_CUT_HZ`] to hear the 4 kHz band).
+    pub high_cut_hz: i32,
     /// Password, if the Kiwi needs one ("" for none).
     pub password: String,
     /// What the Kiwi's owner sees as the user's name.
@@ -90,6 +96,7 @@ impl Config {
             port,
             freq_khz,
             lsb: false,
+            high_cut_hz: HIGH_CUT_HZ,
             password: String::new(),
             ident: "DecDSSS".into(),
             agc: true,
@@ -233,9 +240,9 @@ impl Session {
     fn tune_command(&self) -> String {
         let f = self.cfg.freq_khz - self.freq_offset_khz;
         let (mode, lo, hi) = if self.cfg.lsb {
-            ("lsb", -HIGH_CUT_HZ, -LOW_CUT_HZ)
+            ("lsb", -self.cfg.high_cut_hz, -LOW_CUT_HZ)
         } else {
-            ("usb", LOW_CUT_HZ, HIGH_CUT_HZ)
+            ("usb", LOW_CUT_HZ, self.cfg.high_cut_hz)
         };
         format!("SET mod={mode} low_cut={lo} high_cut={hi} freq={f:.3}")
     }

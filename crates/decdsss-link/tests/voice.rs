@@ -53,6 +53,8 @@ fn speech_arrives_as_speech_of_the_same_length() {
         (Profile::W2400, Codec::C1600, PayloadType::Voice1600),
         (Profile::W3000, Codec::C1200, PayloadType::Voice1200),
         (Profile::W3000, Codec::C1600, PayloadType::Voice1600),
+        // The 4 kHz RNEI profile's default.
+        (Profile::W4000, Codec::C1200, PayloadType::Voice1200),
     ] {
         let spec = VoiceSpec {
             profile,

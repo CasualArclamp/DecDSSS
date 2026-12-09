@@ -7,7 +7,7 @@
 
 If this software is useful to you, please think about a [donation through PayPal](https://www.paypal.me/Arclamp).
 
-DecDSSS is a narrowband spread-spectrum modem for amateur radio. It operates in an SSB voice channel of **500 Hz, 2.4 kHz or 3 kHz**. It has two types of spreading:
+DecDSSS is a narrowband spread-spectrum modem for amateur radio. It operates in an SSB voice channel of **500 Hz, 2.4 kHz or 3 kHz**. A **4 kHz** profile is for the audio of an AM broadcast (RNEI). It has two types of spreading:
 
 - direct-sequence spreading (DS-PSK);
 - code-shift-keyed spreading (CSK).
@@ -36,11 +36,13 @@ You can record speech into the Transmit window from any input device.
 
 ## How it works
 
-| | 500 Hz | 2.4 kHz | 3 kHz |
-|---|---|---|---|
-| Chip rate | 400 /s | 1920 /s | 2400 /s |
-| Occupies (audio) | 1250–1750 Hz | 300–2700 Hz | 300–3300 Hz |
-| Information rate | 5.5 – 525 bit/s | 26 – 2520 bit/s | 33 – 3150 bit/s |
+| | 500 Hz | 2.4 kHz | 3 kHz | 4 kHz RNEI |
+|---|---|---|---|---|
+| Chip rate | 400 /s | 1920 /s | 2400 /s | 3200 /s |
+| Occupies (audio) | 1250–1750 Hz | 300–2700 Hz | 300–3300 Hz | 300–4300 Hz |
+| Information rate | 5.5 – 525 bit/s | 26 – 2520 bit/s | 33 – 3150 bit/s | 44 – 4200 bit/s |
+
+The receiver does not listen on 4 kHz by default. Select the *4 kHz RNEI* band in the GUI, or use `rx --profile rnei`.
 
 - Each station has its own Gold code from its callsign. Thus several stations on one frequency decode at the same time.
 - The modes are DS-PSK (DS1 … DS64), CSK (CSK8 … CSK256), bi-orthogonal CSK (BCSK32 … 256) and DS-PSK with a code-multiplexed pilot (DSC8 … 64). `decdsss modes` shows the full list.

@@ -22,7 +22,7 @@ milestones. Update it when a decision changes.
 | Payloads | Digital voice (Codec2), SSTV-style pictures, files. The first decision had no text. Later on the same day, Rory asked for a text mode for chat and a header-only CQ packet, and the project added them. |
 | Spreading | Both families as modes: DS-PSK with a spreading-factor ladder, and M-ary code-shift keying (CSK). |
 | Channels | HF SSB skywave. Sound card / virtual cable come first. |
-| Bandwidths | 2.4 kHz (300–2700 Hz) and 3 kHz (300–3300 Hz), and a 500 Hz weak-signal profile. |
+| Bandwidths | 2.4 kHz (300–2700 Hz) and 3 kHz (300–3300 Hz), and a 500 Hz weak-signal profile. On 2026-12-09, Rory added a 4 kHz profile (300–4300 Hz) for AM broadcasts (RNEI): *Profiles*. |
 | Station ID | The callsign is in the header only (no CW ID). An optional *waterfall ID* writes the callsign and the mode on the spectrum before the signal. It is for a person who looks at a waterfall; no receiver decodes it. Rory asked for it on 2026-10-20: *Radio I/O*. |
 | Code use | CDMA. Preambles and headers use a common *call code*. Data then uses a code derived from the callsign of the station. The receiver despreads all the stations that it finds at the same time. |
 | Radio I/O | Sound card with VOX/manual PTT; CAT keying for IC-7300 / FT-710 (from voicemodem); any Hamlib rig through `rigctld`; DTR/RTS keying; WAV and IQ files in and out. |
@@ -50,6 +50,39 @@ transmitter at 48 kHz uses an integer number of samples for each chip.
 | `500` | 400 chip/s | 1500 Hz | 1250–1750 Hz | 120 | 2.5 ms |
 | `2k4` | 1920 chip/s | 1500 Hz | 300–2700 Hz | 25 | 0.52 ms |
 | `3k` | 2400 chip/s | 1800 Hz | 300–3300 Hz | 20 | 0.42 ms |
+| `4k` | 3200 chip/s | 2300 Hz | 300–4300 Hz | 15 | 0.31 ms |
+
+**The 4 kHz RNEI profile (Rory, 2026-12-09).** `4k` is for the audio of an AM
+broadcast transmitter, where 4 kHz of audio is available. It was made for RNEI. It
+does not fit an SSB filter. Rory decided these items:
+
+- The band is 300–4300 Hz, with the same low edge as `2k4` and `3k`.
+- The profile is opt-in at the receiver. `Band::DEFAULT` has the five SSB bands, and
+  `Band::ALL` adds `4k`. The CLI takes `rx --profile rnei` (or `4k`, or `all,rnei`).
+  The GUI has a band button *4 kHz RNEI* that is off at the start.
+- The default voice is Codec2 1200 on DS2 ½.
+
+Other properties:
+
+- The rates are 1.33 times the rates of `3k` (derived: 3200 / 2400). DS2 ¾ gives
+  2100 info bit/s and DS1 ¾ gives 4200.
+- The preamble is that of `2k4` and `3k`: 511 chips a period, 160 ms (derived).
+- The header has 2 bits for the profile. `4k` uses the last free value (3). Thus an
+  older receiver does not know the value and drops the header.
+- A KiwiSDR gets a passband of 100–4600 Hz when the receiver listens on `4k`
+  (`decdsss_kiwi::WIDE_HIGH_CUT_HZ`), and 100–3600 Hz if not.
+- The sideband branches of an I/Q recording keep audio up to 4500 Hz (was 4000 Hz).
+
+*Measured* (2026-12-09):
+
+- `sweep --mode ds2-3/4 --profile 4k --ebn0 3 6 1`, AWGN, 12 transmissions a point:
+  59 % frame loss at 3 dB Eb/N0 and no loss at 4, 5 and 6 dB. The same command on
+  `3k` gave 56 % and no loss. Thus the threshold is that of `3k`.
+- A file of 3000 bytes on DS2 ¾ came back the same through a WAV at 48 kHz.
+- The same signal as an AM I/Q recording at 12 kHz (80 % modulation, carrier 37 Hz
+  off tune, noise 20 dB below the carrier): all four branches decoded 40 of 40 frames.
+
+Not measured: `4k` on fading, and a real broadcast.
 
 **500 Hz slots (FDMA).** The 500 Hz profile can be in one of three slots, 500 Hz
 apart:
@@ -242,6 +275,9 @@ Voice uses the fast end. That is the cost of spreading in 2.4 kHz:
 
 - **Voice on `2k4`:** DS4 ⅔ gives 560 bit/s, sufficient for Codec2 450.
 - **Voice on `3k`:** DS4 ¾ gives 787 bit/s, sufficient for Codec2 700C.
+- **Voice on `4k`:** DS2 ½ gives 1400 bit/s, sufficient for Codec2 1200. The rate
+  ratio is 1.06. 1600 uses DS2 ⅔ (1.06) and 700C uses DS4 ⅔ (1.25). (Measured by the
+  plan: `the_voice_modes_keep_up_with_their_codecs_only_just`.)
 - **Faster codecs (2026-10-20):** On `2k4`, Codec2 1200 uses DS1 ½ (1680 bit/s) and
   1600 uses DS1 ⅔ (2240). On `3k`, 1200 uses DS2 ¾ (1575) and 1600 uses DS1 ½ (2100).
   (Derived: the rates of `3k` are 1.25 times the rates of `2k4`.) They need a clean,
@@ -1165,7 +1201,7 @@ The release build is a Windows GUI program (no console window). It attaches to t
 terminal that started it, if there is one. Thus `--version` and `--write-demo` still
 print.
 
-- **Band view** — the audio spectrum 0–4 kHz, with:
+- **Band view** — the audio spectrum 0–4.5 kHz, with:
   - the three profile bands shaded;
   - the noise floor (15th percentile of 300–3300 Hz);
   - a label at each locked carrier;
@@ -3101,6 +3137,8 @@ Limits:
 ### Not yet measured
 
 These items are not yet measured:
+
+- the 4 kHz RNEI profile on fading, and from a real broadcast;
 
 - the 3 kHz profile for `dsc`, and `dsc` at rates ⅔ and ¾;
 - the reacquisition on fading channels (only silence, slips and carrier steps on AWGN

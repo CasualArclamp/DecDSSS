@@ -129,14 +129,14 @@ pub struct App {
     details: bool,
     prefs: Prefs,
     /// Which bands to listen on, in `Band::ALL` order.
-    bands: [bool; 5],
+    bands: [bool; 6],
     speed: f64,
     out_dir: PathBuf,
     log_open: bool,
     started: Instant,
     pub auto: Automation,
     waterfall: Option<crate::waterfall::Waterfall>,
-    heat: [HeatTexture; 5],
+    heat: [HeatTexture; 6],
     tx: TxPanel,
     /// The radio's keying (CAT, DTR, RTS) and the dialog that sets it.
     radio: Radio,
@@ -249,7 +249,7 @@ impl App {
         wav: Option<PathBuf>,
         speed: f64,
         out_dir: Option<PathBuf>,
-        bands: Option<[bool; 5]>,
+        bands: Option<[bool; 6]>,
         initial_device: Option<String>,
     ) -> App {
         let prefs = if auto.screenshot.is_some() {
@@ -365,7 +365,8 @@ impl App {
             device_in,
             details: false,
             prefs,
-            bands: bands.unwrap_or([true; 5]),
+            // Every band of an SSB filter; the 4 kHz RNEI band is opt-in.
+            bands: bands.unwrap_or(Band::ALL.map(|b| Band::DEFAULT.contains(&b))),
             speed,
             out_dir: out_dir.unwrap_or_else(default_out_dir),
             log_open: true,
@@ -1006,15 +1007,36 @@ impl App {
         snaps: &[Snapshot],
     ) {
         let reading = format!("noise floor {:.0} dB", view.floor_db);
-        let (painter, area) = scope::panel(ui, size, "Audio spectrum 0–4 kHz", &reading);
+        let (painter, area) = scope::panel(ui, size, "Audio spectrum 0–4.5 kHz", &reading);
         let plot = egui::Rect::from_min_max(area.min + vec2(24.0, 0.0), area.max - vec2(0.0, 14.0));
         let top_hz = view.psd.len() as f64 * view.bin_hz;
         let x = |hz: f64| plot.left() + (hz / top_hz) as f32 * plot.width();
         let lo = view.floor_db - 8.0;
         let hi = (view.psd.iter().copied().fold(f32::MIN, f32::max) + 6.0).max(lo + 40.0);
         let y = |db: f32| plot.bottom() - ((db - lo) / (hi - lo)).clamp(0.0, 1.0) * plot.height();
-        // The bands: the two wide profiles, and the three 500 Hz slots side by side
-        // (their labels in one row, the wide ones above).
+        // The bands: the wide profiles, and the three 500 Hz slots side by side
+        // (their labels in one row, the wide ones above). The 4 kHz RNEI band shows
+        // only when the receiver listens on it; its label is right of the others.
+        let rnei = Band::mid(Profile::W4000);
+        let rnei_on = Band::ALL
+            .iter()
+            .zip(self.bands)
+            .any(|(b, on)| *b == rnei && on);
+        if rnei_on {
+            let (a, b) = rnei.edges_hz();
+            painter.rect_filled(
+                egui::Rect::from_min_max(pos2(x(a), plot.top()), pos2(x(b), plot.bottom())),
+                0.0,
+                Color32::from_rgba_unmultiplied(196, 120, 220, 20),
+            );
+            painter.text(
+                pos2(x(b) - 3.0, plot.top() + 2.0),
+                Align2::RIGHT_TOP,
+                rnei.label(),
+                FontId::proportional(9.5),
+                col::REF,
+            );
+        }
         for (band, row, c) in [
             (
                 Band::mid(Profile::W3000),
@@ -1061,7 +1083,7 @@ impl App {
                 col::REF,
             );
         }
-        for hz in (0..=4000).step_by(500) {
+        for hz in (0..=4500).step_by(500) {
             let xx = x(f64::from(hz));
             painter.line_segment(
                 [pos2(xx, plot.top()), pos2(xx, plot.bottom())],
@@ -1126,7 +1148,7 @@ impl App {
             wf.paint(&painter, plot);
         }
         let top_hz = view.psd.len() as f64 * view.bin_hz;
-        for band in Band::ALL {
+        for (band, _) in Band::ALL.iter().zip(self.bands).filter(|(_, on)| *on) {
             let (a, b) = band.edges_hz();
             for hz in [a, b] {
                 let xx = plot.left() + (hz / top_hz) as f32 * plot.width();
