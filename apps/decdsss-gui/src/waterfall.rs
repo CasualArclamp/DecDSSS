@@ -61,27 +61,50 @@ impl Waterfall {
         }
     }
 
-    /// Draws the ring into `plot`, newest at the top.
+    /// Draws the ring into `plot`, newest at the top, one texture row to one
+    /// physical pixel row. A short panel shows fewer rows (the oldest are cut off)
+    /// instead of squeezing all of them in: a squeeze drops rows unevenly and
+    /// aliases. A panel taller than the history stays black at the bottom.
     pub fn paint(&self, painter: &Painter, plot: Rect) {
+        let ppp = painter.ctx().pixels_per_point();
+        // Snap the top edge to a physical pixel, so each texture row lands on
+        // exactly one pixel row and the linear filter does not mix two rows.
+        let top = (plot.top() * ppp).round() / ppp;
+        let rows = ((plot.bottom() - top) * ppp).floor().max(0.0) as usize;
+        let n = rows.min(HISTORY);
+        if n == 0 {
+            return;
+        }
         let h = HISTORY as f32;
-        let split = plot.height() * self.head as f32 / h;
-        let a = self.head as f32 / h;
-        // Rows 0..head are the newest, written upward in the texture from the top, so
-        // they are drawn flipped (the last written first); the older rows, head..END,
-        // continue below them.
-        if self.head > 0 {
+        let row_h = 1.0 / ppp;
+        // The newest rows are head-1, head-2, ... down to 0 in the texture, then
+        // they wrap to HISTORY-1 and go down. Each piece is drawn flipped (UV top
+        // greater than UV bottom), so the last written row is at the top.
+        let first = n.min(self.head);
+        if first > 0 {
             painter.image(
                 self.tex.id(),
-                Rect::from_min_max(plot.min, pos2(plot.right(), plot.top() + split)),
-                Rect::from_min_max(pos2(0.0, a), pos2(1.0, 0.0)),
+                Rect::from_min_max(
+                    pos2(plot.left(), top),
+                    pos2(plot.right(), top + first as f32 * row_h),
+                ),
+                Rect::from_min_max(
+                    pos2(0.0, self.head as f32 / h),
+                    pos2(1.0, (self.head - first) as f32 / h),
+                ),
                 Color32::WHITE,
             );
         }
-        if self.head < HISTORY {
+        let rest = n - first;
+        if rest > 0 {
+            let y0 = top + first as f32 * row_h;
             painter.image(
                 self.tex.id(),
-                Rect::from_min_max(pos2(plot.left(), plot.top() + split), plot.max),
-                Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, a)),
+                Rect::from_min_max(
+                    pos2(plot.left(), y0),
+                    pos2(plot.right(), y0 + rest as f32 * row_h),
+                ),
+                Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, (HISTORY - rest) as f32 / h)),
                 Color32::WHITE,
             );
         }
