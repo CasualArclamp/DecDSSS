@@ -124,16 +124,11 @@ decdsss tx RNEI-demo.html --with RNEI-demo-1.jpg --with RNEI-demo-2.jpg --repeat
 
 ## The `.rnei` file: one file that sets up the transmit side
 
-**RNEI maker** (`rnei-maker`) is a small program of its own that makes a `.rnei` file
-from a page, its pictures and the transmit settings. It does not transmit.
-
-- *Choose…* takes the page. You can also drop the page on the window.
-- The program adds the pictures that the page names, if they are beside the page.
-  *Add…* adds more files. The buttons beside a file move it earlier or remove it.
-- The settings start at those for RNEI.
-- A bar shows each file in each pass, as wide as its time on the air.
-- *Save .rnei…* writes the file. The program can also open a `.rnei` file to change it.
-- A file whose name does not start with `RNEI`, `RCAR` or `SWRG` shows *no statistics*.
+**RNEI maker** is a small program of its own that makes a `.rnei` file from a page,
+its pictures and the transmit settings. It does not transmit. It is in its own
+repository, [RNEI-Maker](https://github.com/CasualArclamp/RNEI-Maker), and makes files
+for DecDSSS and for [DecHAMDRM](https://github.com/CasualArclamp/DecHAMDRM). It can also
+make the pictures smaller (AVIF or WebP) to fit an air time.
 
 `decdsss pack` does the same work on the command line.
 
@@ -172,7 +167,8 @@ decdsss tx RNEI31.rnei -o show.wav
 The format is text lines, an empty line, then the bytes of the files:
 
 ```
-DECDSSS-RNEI 1
+RNEI 2
+modem=decdsss
 call=RNEI
 profile=4k
 mode=ds2-3/4
@@ -188,7 +184,12 @@ file=8777 62d0cbf7 RNEI-demo-1.jpg
 ```
 
 A `file` line has the length, the CRC-32 in hexadecimal and the name. The loader
-refuses a file that is cut short or damaged. The code is in
+refuses a file that is cut short or damaged.
+
+DecDSSS and DecHAMDRM share this format (version 2). The `modem` line tells which
+program sends the file (`decdsss` or `hamdrm`). Each program refuses the file of the
+other modem with a message that names it. DecDSSS still reads a version 1 file
+(first line `DECDSSS-RNEI 1`, no `modem` line). The code is in
 `crates/decdsss-link/src/carousel.rs`.
 
 ## The example page
@@ -203,7 +204,8 @@ author can copy. It has three demo pictures.
   the station stops.
 - The page loads `NAME.js` of each file in turn, four files a second. Each file sets
   the same two objects, so the page loads one file at a time.
-- The page also works with EasyDRF, which gives `data00` only.
+- The page also works with EasyDRF, which gives `data00` only, and with DecHAMDRM,
+  which writes `dechamdrm00` with the same fields.
 - `PICS` at the top of the script is the list of the pictures.
 
 `decdsss rx` prints the same list of all files when it stops. The GUI shows it as

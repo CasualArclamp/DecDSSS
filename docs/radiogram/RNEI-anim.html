@@ -131,14 +131,14 @@ requestAnimationFrame(frame);
 setInterval(function () { burst(Math.random() * W, Math.random() * H * .6); }, 4000);
 
 // The reception statistics, if the receiver wrote them (NAME.js beside this page).
-var data00, decdsss00, js = decodeURIComponent(location.pathname.split("/").pop()).replace(/\.[^.]*$/, "") + ".js", tries = 0;
+var data00, decdsss00, dechamdrm00, js = decodeURIComponent(location.pathname.split("/").pop()).replace(/\.[^.]*$/, "") + ".js", tries = 0;
 function stats() {
   var el = document.createElement("script");
   el.src = js + "?" + Date.now();
   el.onload = function () {
     el.remove();
     if (!data00) return;
-    var d = data00, x = decdsss00, pc = d.ok ? 100 : d.ts ? Math.min(99, Math.round(100 * d.gs / d.ts)) : 0;
+    var d = data00, x = decdsss00 || dechamdrm00, pc = d.ok ? 100 : d.ts ? Math.min(99, Math.round(100 * d.gs / d.ts)) : 0;
     document.getElementById("st").style.display = "block";
     document.getElementById("sl").textContent = "Rx " + pc + "% · good " + d.gs + " · bad " + (d.ts - d.gs) +
       " · SNR " + d.SNRav + " dB · max " + d.SNRmax + " dB" + (x ? " · " + x.mode + " · " + x.band : "");

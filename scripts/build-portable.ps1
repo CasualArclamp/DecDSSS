@@ -3,7 +3,7 @@
 # installed: the C runtime is linked statically (no Visual C++ redistributable). The
 # results go to exe\ (git-ignored), with the version from Cargo.toml in the name:
 # decdsss-gui-v<version>.exe (receiver + transmitter), decdsss-v<version>.exe
-# (command line) and rnei-maker-v<version>.exe (makes .rnei files). The version is the workspace's, the one the window shows top left.
+# (command line). The RNEI maker is in its own repository (RNEI-Maker). The version is the workspace's, the one the window shows top left.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\build-portable.ps1
 #
@@ -32,10 +32,10 @@ $version = $versionLine.Matches[0].Groups[1].Value
 
 Push-Location $Root
 try {
-    cargo build --release --target $triple -p decdsss-gui -p decdsss-cli -p rnei-maker
+    cargo build --release --target $triple -p decdsss-gui -p decdsss-cli
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
     New-Item -ItemType Directory -Force $Out | Out-Null
-    foreach ($name in "decdsss-gui", "decdsss", "rnei-maker") {
+    foreach ($name in "decdsss-gui", "decdsss") {
         $built = Join-Path $env:CARGO_TARGET_DIR "$triple\release\$name.exe"
         if (Select-String -Path $built -Pattern "vcruntime140", "api-ms-win-crt" -SimpleMatch -Quiet) {
             throw "$name.exe imports a C runtime DLL: not a static build"

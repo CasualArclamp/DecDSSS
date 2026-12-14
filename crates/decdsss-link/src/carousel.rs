@@ -225,8 +225,24 @@ pub fn repair_page(page: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The first line of a `.rnei` file.
-const MAGIC: &str = "DECDSSS-RNEI 1";
+/// The first line of a version 2 `.rnei` file. DecDSSS and DecHAMDRM share
+/// this format; the `modem` line tells which program sends the file.
+const MAGIC: &str = "RNEI 2";
+/// The first line of a version 1 file (DecDSSS only, before 2026-12-14).
+const MAGIC_V1: &str = "DECDSSS-RNEI 1";
+/// The value of the `modem` line for this program.
+pub const MODEM: &str = "decdsss";
+
+/// The message for a `.rnei` file of a different modem.
+fn for_other_modem(modem: &str) -> String {
+    match modem {
+        "hamdrm" => "this .rnei file is for DecHAMDRM, not DecDSSS: open it in DecHAMDRM, \
+                     or make a new one for DecDSSS"
+            .into(),
+        "" => "the .rnei file does not say its modem".into(),
+        m => format!("this .rnei file is for the modem {m:?}, not DecDSSS"),
+    }
+}
 
 /// A `.rnei` file: the files of a carousel and the settings to send them with.
 ///
@@ -234,7 +250,8 @@ const MAGIC: &str = "DECDSSS-RNEI 1";
 /// the other:
 ///
 /// ```text
-/// DECDSSS-RNEI 1
+/// RNEI 2
+/// modem=decdsss
 /// call=RNEI
 /// profile=4k
 /// mode=ds2-3/4
@@ -250,7 +267,8 @@ const MAGIC: &str = "DECDSSS-RNEI 1";
 /// ```
 ///
 /// A `file` line has the length, the CRC-32 (hexadecimal) and the name. A line
-/// with a key this version does not know is ignored.
+/// with a key this version does not know is ignored. Version 1 files
+/// (`DECDSSS-RNEI 1`, no `modem` line) are read too.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bundle {
     pub call: String,
@@ -270,9 +288,9 @@ pub struct Bundle {
 }
 
 impl Bundle {
-    /// True if `bytes` start as a `.rnei` file does.
+    /// True if `bytes` start as a `.rnei` file of either modem does.
     pub fn is_bundle(bytes: &[u8]) -> bool {
-        bytes.starts_with(MAGIC.as_bytes())
+        bytes.starts_with(MAGIC.as_bytes()) || bytes.starts_with(MAGIC_V1.as_bytes())
     }
 
     /// Checks the settings, as the transmitter will.
@@ -300,7 +318,7 @@ impl Bundle {
     /// The bytes of the `.rnei` file.
     pub fn write(&self) -> Vec<u8> {
         let mut head = format!(
-            "{MAGIC}\ncall={}\nprofile={}\nmode={}\ndepth={}\nrepeat={}\nparity={}\nresync={}\nwfid={}\n",
+            "{MAGIC}\nmodem={MODEM}\ncall={}\nprofile={}\nmode={}\ndepth={}\nrepeat={}\nparity={}\nresync={}\nwfid={}\n",
             self.call,
             self.profile.name(),
             self.mode.name(),
@@ -332,6 +350,15 @@ impl Bundle {
             .position(|w| w == b"\n\n")
             .ok_or("the .rnei file has no end of its header")?;
         let head = std::str::from_utf8(&bytes[..end]).map_err(|_| "the header is not text")?;
+        if bytes.starts_with(MAGIC.as_bytes()) {
+            let modem = head
+                .lines()
+                .find_map(|l| l.strip_prefix("modem="))
+                .unwrap_or("");
+            if modem != MODEM {
+                return Err(for_other_modem(modem));
+            }
+        }
         let mut b = Bundle {
             call: String::new(),
             profile: Profile::W4000,
@@ -523,6 +550,15 @@ mod tests {
         // A key of a later version is ignored.
         let text = String::from_utf8_lossy(&bytes).replacen("call=", "later=1\ncall=", 1);
         assert!(text.contains("later=1"));
+        // Version 2 says its modem. A version 1 file still reads.
+        assert!(bytes.starts_with(b"RNEI 2\nmodem=decdsss\n"));
+        let head = b"RNEI 2\nmodem=decdsss\n".len();
+        let v1 = [b"DECDSSS-RNEI 1\n".as_slice(), &bytes[head..]].concat();
+        assert_eq!(Bundle::read(&v1).unwrap(), b);
+        // A DecHAMDRM file is refused with a message that names it.
+        let hamdrm = [b"RNEI 2\nmodem=hamdrm\n".as_slice(), &bytes[head..]].concat();
+        assert!(Bundle::is_bundle(&hamdrm));
+        assert!(Bundle::read(&hamdrm).unwrap_err().contains("DecHAMDRM"));
     }
 
     #[test]

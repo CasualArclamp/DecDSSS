@@ -4,7 +4,8 @@
 <title>RNEI demo radiogram</title>
 <!-- made by CasualArclamp. Example page for docs/RXSTATS.md: layout C.
      The page shows live reception statistics and the pictures of a carousel.
-     It works with DecDSSS (data00 and decdsss00) and with EasyDRF (data00 only).
+     It works with DecDSSS (data00 and decdsss00), DecHAMDRM (data00 and dechamdrm00)
+     and EasyDRF (data00 only).
      The idea of a statistics file that the page loads is from EasyDRF by Daz Man. -->
 <style>
 html,body{margin:0;height:100%;background:#000;color:#bbb;font:14px Verdana,Tahoma,Arial,sans-serif}
@@ -56,14 +57,14 @@ rt.textContent = "Report";
 rt.onclick = function () { auto = false; sel = sel == -1 ? 0 : -1; draw(); };
 bar.insertBefore(rt, document.getElementById("st"));
 
-// Loads NAME.js of one item. The file sets data00 and decdsss00, so only one file
+// Loads NAME.js of one item. The file sets data00 and decdsss00 (or dechamdrm00), so only one file
 // loads at a time, and its values are copied when it is in.
 function load() {
   var it = items[turn], s = document.createElement("script");
-  window.data00 = window.decdsss00 = undefined;
+  window.data00 = window.decdsss00 = window.dechamdrm00 = undefined;
   s.src = stem(it.name) + ".js?v=" + Date.now();
   s.onload = function () {
-    if (window.data00) { it.d = window.data00; it.x = window.decdsss00 || null; }
+    if (window.data00) { it.d = window.data00; it.x = window.decdsss00 || window.dechamdrm00 || null; }
     next(s);
   };
   s.onerror = function () { next(s); };
@@ -111,7 +112,7 @@ function pct(it) {
   var have = it.x ? it.x.frames.good : it.d.gs, need = it.x && it.x.frames.need ? it.x.frames.need : it.d.ts;
   return need ? Math.min(99, Math.round(100 * have / need)) : 0;
 }
-function db(v, unit) { var t = v.toFixed(1); return (v > 0 && t != "0.0" ? "+" : "") + (t == "-0.0" ? "0.0" : t) + " " + (unit || "dB"); }
+function db(v, unit) { if (v == null) return "-"; var t = v.toFixed(1); return (v > 0 && t != "0.0" ? "+" : "") + (t == "-0.0" ? "0.0" : t) + " " + (unit || "dB"); }
 
 function draw() {
   // The thumbnails: the picture when it is saved, a percentage before that.
@@ -142,8 +143,9 @@ function draw() {
   l1.textContent = cur.name + " · Rx " + pct(cur) + "% · good " + d.gs + " · lost " +
     (x ? x.frames.lost : d.ts - d.gs) + " · SNR " + d.SNRav.toFixed(1) + " dB · max " + d.SNRmax.toFixed(1) + " dB" +
     (x ? " · margin " + db(x.snr.margin) : "");
-  l2.textContent = (x ? x.call + " · " + x.mode + " · " + x.band + " · carrier " + db(x.carrier.av, "Hz") +
-    " · " + x.paths.max + (x.paths.max == 1 ? " path" : " paths") + " · " + x.rx + " · " : "") +
+  l2.textContent = (x ? x.call + " · " + x.mode + " · " + x.band +
+    (x.carrier ? " · carrier " + db(x.carrier.av, "Hz") : "") +
+    (x.paths ? " · " + x.paths.max + (x.paths.max == 1 ? " path" : " paths") : "") + " · " + x.rx + " · " : "") +
     "pictures " + got + " of " + PICS.length;
   // The frame map: one column for each frame.
   var c = document.getElementById("map"), map = x ? x.frames.map : "";

@@ -1165,7 +1165,9 @@ pictures as they arrive and a report of all files.
 A `.rnei` file holds a page, its pictures and the transmit settings (`decdsss pack`,
 `carousel::Bundle`). `tx` and the Transmit panel of the GUI load it. Rory asked for it
 on 2026-12-09. He also asked for a maker with a window that is a program of its own,
-not a part of the main GUI: `apps/rnei-maker` (one form with a timeline bar).
+not a part of the main GUI (one form with a timeline bar). On 2026-12-14 the maker
+moved to its own repository, RNEI-Maker, for DecDSSS and DecHAMDRM. The `.rnei` format
+is now common to both (version 2, with a `modem` line).
 
 Rory decided these items: both objects in one file, the EasyDRF name rule, the history
 and the frame map, the link details, an example page, and a way to open the page from
